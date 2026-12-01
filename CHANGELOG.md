@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.0](https://github.com/winuxio/winux-cli/compare/v0.3.7...v0.4.0) (2026-12-01)
+
+
+### Features
+
+* create and configure Laravel for Rust apps ([#33](https://github.com/winuxio/winux-cli/issues/33)) ([ce43142](https://github.com/winuxio/winux-cli/commit/ce431427d6add32826cd7f9efb3a97899c3262f5))
+* create, import and delete Laravel for Rust projects ([#37](https://github.com/winuxio/winux-cli/issues/37)) ([9add7f6](https://github.com/winuxio/winux-cli/commit/9add7f61ea2b383dba772054fa738dba990a6876))
+* forwarding sites and background processes for app servers ([#34](https://github.com/winuxio/winux-cli/issues/34)) ([cf8bfb8](https://github.com/winuxio/winux-cli/commit/cf8bfb8c71de80978b077b83e5be767672c151e1))
+* Laravel for Rust toolchain checks and Valkey ([#36](https://github.com/winuxio/winux-cli/issues/36)) ([c714e98](https://github.com/winuxio/winux-cli/commit/c714e98f18e3a837d7627561c5feeab8162af692))
+
 ## [0.3.7](https://github.com/winuxio/winux-cli/compare/v0.3.6...v0.3.7) (2026-10-30)
 
 
