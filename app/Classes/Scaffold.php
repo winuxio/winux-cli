@@ -4,6 +4,9 @@ namespace App\Classes;
 
 use Illuminate\Support\Facades\File;
 
+use function Laravel\Prompts\error;
+use function Laravel\Prompts\note;
+
 /**
  * Moves a freshly created app (e.g. from `composer create-project` into a staging directory) into a
  * directory that already has files, like a README and some docs, without overwriting any of them.
@@ -64,6 +67,35 @@ class Scaffold
 		}
 
 		return File::deleteDirectory($from);
+	}
+
+	/**
+	 * Move the app staged in $staging into $into around the files already there, recording what it
+	 * adds so `winux project:delete $name` can take it back out. Nothing changes when something clashes.
+	 * $framework names the app in messages (e.g. "Laravel for Rust").
+	 */
+	public static function moveInto(string $staging, string $into, string $name, string $framework = 'Laravel'): bool
+	{
+		if ($conflicts = static::conflicts($staging, $into)) {
+			File::deleteDirectory($staging);
+			error("$into already has " . implode(', ', $conflicts) . ", which the $framework app also needs. Nothing was changed; move or rename them and try again.");
+			return false;
+		}
+
+		// Files both have, where yours win
+		$kept = array_values(array_intersect(static::KEEP_EXISTING, static::entries($into), static::entries($staging)));
+
+		static::record($staging, $into);
+		if (!static::merge($staging, $into)) {
+			error("Couldn't move the $framework app from $staging into $into. Your own files were not changed; `winux project:delete $name` takes back out what was moved.");
+			return false;
+		}
+
+		if ($kept) {
+			note('Kept your ' . implode(', ', $kept) . (in_array('.gitignore', $kept, true) ? " (with $framework's ignore rules added to .gitignore)." : '.'));
+		}
+
+		return true;
 	}
 
 	/**

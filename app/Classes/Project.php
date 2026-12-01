@@ -851,26 +851,7 @@ class Project
 	 */
 	private function moveAppInto(string $staging): bool
 	{
-		if ($conflicts = Scaffold::conflicts($staging, $this->path)) {
-			File::deleteDirectory($staging);
-			error("{$this->path} already has " . implode(', ', $conflicts) . ', which the Laravel app also needs. Nothing was changed; move or rename them and try again.');
-			return false;
-		}
-
-		// Files both have, where yours win
-		$kept = array_values(array_intersect(Scaffold::KEEP_EXISTING, Scaffold::entries($this->path), Scaffold::entries($staging)));
-
-		Scaffold::record($staging, $this->path);
-		if (!Scaffold::merge($staging, $this->path)) {
-			error("Couldn't move the Laravel app from $staging into {$this->path}. Your own files were not changed; `winux project:delete {$this->name}` takes back out what was moved.");
-			return false;
-		}
-
-		if ($kept) {
-			note('Kept your ' . implode(', ', $kept) . (in_array('.gitignore', $kept, true) ? " (with Laravel's ignore rules added to .gitignore)." : '.'));
-		}
-
-		return true;
+		return Scaffold::moveInto($staging, $this->path, $this->name);
 	}
 	#endregion
 }
