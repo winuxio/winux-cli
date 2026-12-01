@@ -26,6 +26,11 @@ class SetSitePhp extends Command
 			return self::FAILURE;
 		}
 
+		if ($site->isProxy()) {
+			error("{$site->domain} forwards to an app server on port {$site->port()}; it doesn't run on PHP.");
+			return self::FAILURE;
+		}
+
 		$current = $site->phpVersion();
 		if ($current === null) {
 			error("{$site->configFile} doesn't use php-fpm; nothing to change.");

@@ -11,6 +11,13 @@ return [
 			'available' => 'sites/available',
 			'enabled' => 'sites/enabled',
 		],
+		// App servers' state (status.json, down.html, process.json) and output, relative to base
+		'run' => 'run',
+		'logs' => 'logs',
+		// Where app servers' systemd user units go, relative to home
+		'systemd' => '.config/systemd/user',
+		// systemd's record of users whose services run without a login session
+		'linger' => '/var/lib/systemd/linger',
 		// Rules that let winux check and reload nginx/PHP-FPM without a password (`winux sudoers`)
 		'sudoers' => '/etc/sudoers.d/winux',
 	],
@@ -21,6 +28,18 @@ return [
 		'pid' => '/run/nginx.pid',
 		// Where the placeholder page (storage/default-site/www) is installed
 		'default_root' => '/var/www/html',
+	],
+
+	// App servers (Laravel for Rust, Nuxt, ...) behind a forwarding nginx site
+	'apps' => [
+		// Ports handed out to app servers
+		'ports' => [8100, 8999],
+		// The log is rotated (one old file kept) once it grows past this many bytes
+		'log_size' => 5 * 1024 * 1024,
+		// How often `site:status --wait` checks, and how long it watches a settled state for a rebuild
+		// that a just-saved edit is about to start (nodemon waits 300ms before restarting)
+		'poll' => 0.5,
+		'settle' => 2,
 	],
 
 	'php' => [

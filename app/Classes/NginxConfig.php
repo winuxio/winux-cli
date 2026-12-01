@@ -35,6 +35,14 @@ class NginxConfig
 	}
 
 	/**
+	 * The local port a forwarding site passes requests to, or null for a PHP site.
+	 */
+	public function port(): ?int
+	{
+		return preg_match('#^\s*proxy_pass\s+http://(?:127\.0\.0\.1|localhost):(\d+)\s*;#m', $this->contents, $matches) ? (int) $matches[1] : null;
+	}
+
+	/**
 	 * The web root, quoted (what winux writes now) or unquoted (older and hand-written configs).
 	 */
 	public function root(): ?string

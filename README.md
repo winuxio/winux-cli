@@ -209,6 +209,25 @@ The `nginx:enable`, `nginx:disable` and `nginx:delete` commands take `--site=<na
 
 Before `site:php` switches versions, it runs the project's `vendor/composer/platform_check.php` with the new PHP version. If the locked dependencies need a different PHP (a project created on 8.4 typically needs 8.4 or newer), every request would fail with "Composer detected issues in your platform", so it shows the problem and asks first (the default is no). Pass `--force` to switch anyway, then run `composer update` with the new version.
 
+### App servers
+
+Some sites aren't served by PHP-FPM: a Laravel for Rust app is its own long-running HTTP server. For those, the site forwards requests to the app on a local port (8100-8999), and winux runs the app's dev command (`laravel dev`) in the background as a systemd user service, `winux-site-<name>`. It rebuilds on save, as it would in a terminal.
+
+```bash
+winux site:start my-app                  # start it now and whenever your services start
+winux site:status my-app                 # building, running, failed, or stopped; port, URL, log
+winux site:status my-app --wait          # wait until it's up (exit 0) or the build fails (exit 1, with the error)
+winux site:logs my-app --follow          # its output (--lines=100 by default)
+winux site:restart my-app
+winux site:stop my-app                   # stays stopped until site:start
+```
+
+`site:status` exits 0 only when the app is running, so scripts and coding agents can save an edit and run `winux site:status my-app --wait`: it waits for the rebuild the edit starts, then for `GET /up` to answer 200 (`--timeout=300` seconds by default).
+
+While the app is down, its URL shows a status page instead of nginx's bare error: 502 with the compiler's error while the build has failed, and 503 while it builds (the page reloads itself every 3 seconds) or is stopped. The page is plain enough to read with `curl`.
+
+The service needs systemd (on WSL, `[boot] systemd=true` in `/etc/wsl.conf`). The first `site:start` runs `sudo loginctl enable-linger <you>` once, so app servers keep running when no terminal is open.
+
 ## PHP & Postgres versions
 
 ```bash
@@ -256,6 +275,8 @@ If trusting the CA in Windows fails (Windows isn't reachable, or its prompt is d
 ├── sites/
 │   ├── available/    # nginx site configs, named after the primary domain
 │   └── enabled/      # symlinks to enabled sites (included from /etc/nginx/nginx.conf)
+├── run/<name>/       # app servers: process.json (what runs), status.json, down.html (shown while it's down)
+├── logs/<name>.log   # app server output (rotated at 5 MB, one old file kept)
 ├── ssl/
 │   ├── root/         # mkcert CAROOT (rootCA.pem, rootCA-key.pem)
 │   └── certs/        # per-site certificates
