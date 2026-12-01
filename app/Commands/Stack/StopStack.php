@@ -10,10 +10,10 @@ use function Laravel\Prompts\{error, info};
 class StopStack extends Command
 {
 	protected $signature = 'service:stop
-		{service? : nginx, php, postgres, redis, or mysql (default: the whole stack)}
+		{service? : nginx, php, postgres, redis, valkey, or mysql (default: the whole stack)}
 		{version? : Only this php/postgres version, e.g. 8.4 or 16}';
 
-	protected $description = 'Stop the stack (Nginx, PHP, Postgres, Redis) or a single service';
+	protected $description = 'Stop the stack (Nginx, PHP, Postgres, Redis or Valkey) or a single service';
 
 	public function handle(): int
 	{

@@ -2,12 +2,14 @@
 
 namespace App\Enums;
 
+use App\Services\CacheServer;
 use App\Services\MySql;
 use App\Services\Nginx;
 use App\Services\PhpFpm;
 use App\Services\Postgres;
 use App\Services\Redis;
 use App\Services\Service;
+use App\Services\Valkey;
 
 enum ServiceType: string
 {
@@ -15,6 +17,7 @@ enum ServiceType: string
 	case PHP = 'php';
 	case POSTGRES = 'postgres';
 	case REDIS = 'redis';
+	case VALKEY = 'valkey';
 	case MYSQL = 'mysql';
 
 	public function label(): string
@@ -24,6 +27,7 @@ enum ServiceType: string
 			self::PHP => 'PHP-FPM',
 			self::POSTGRES => 'Postgres',
 			self::REDIS => 'Redis',
+			self::VALKEY => 'Valkey',
 			self::MYSQL => 'MySQL',
 		};
 	}
@@ -36,6 +40,7 @@ enum ServiceType: string
 			self::PHP => PhpFpm::class,
 			self::POSTGRES => Postgres::class,
 			self::REDIS => Redis::class,
+			self::VALKEY => Valkey::class,
 			self::MYSQL => MySql::class,
 		};
 	}
@@ -46,13 +51,20 @@ enum ServiceType: string
 	}
 
 	/**
-	 * The services managed when no specific service is named. MySQL is opt-in.
+	 * The services managed when no specific service is named. MySQL is opt-in, and only the
+	 * chosen one of Redis and Valkey is included (they share a port).
 	 *
 	 * @return self[]
 	 */
 	public static function defaultStack(): array
 	{
-		return [self::NGINX, self::PHP, self::POSTGRES, self::REDIS];
+		return [self::NGINX, self::PHP, self::POSTGRES, self::cacheServer()];
+	}
+
+	/** Redis or Valkey, whichever this machine uses */
+	public static function cacheServer(): self
+	{
+		return self::from(CacheServer::chosen());
 	}
 
 	/**

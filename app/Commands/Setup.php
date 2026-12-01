@@ -8,6 +8,7 @@ use App\Classes\ServiceUser;
 use App\Classes\Settings;
 use App\Classes\Sudoers;
 use App\Classes\Upgrades;
+use App\Services\CacheServer;
 use App\Services\PhpFpm;
 use App\Services\Postgres;
 use LaravelZero\Framework\Commands\Command;
@@ -19,9 +20,10 @@ class Setup extends Command
 	protected $signature = 'setup
 		{--php=* : PHP versions to install (default: prompt)}
 		{--pg= : Postgres version to install (default: prompt)}
+		{--cache= : redis or valkey (default: the one you use, else redis)}
 		{--skip-windows : Only trust the root CA inside Linux/WSL, not in Windows}';
 
-	protected $description = 'Set up this machine: repositories, Nginx, PHP, Postgres, Redis, and SSL';
+	protected $description = 'Set up this machine: repositories, Nginx, PHP, Postgres, Redis (or Valkey), and SSL';
 
 	public function handle(): int
 	{
@@ -49,6 +51,12 @@ class Setup extends Command
 		}
 		if (($pg = $this->option('pg')) !== null && !preg_match('/^\d+$/', $pg)) {
 			error("'$pg' isn't a Postgres version (expected something like 16).");
+			return self::FAILURE;
+		}
+
+		$cache = $this->option('cache') ?? CacheServer::chosen();
+		if (!in_array($cache, CacheServer::NAMES, true)) {
+			error("'$cache' isn't a cache server (expected redis or valkey).");
 			return self::FAILURE;
 		}
 
@@ -83,7 +91,7 @@ class Setup extends Command
 				"PHP $version" => fn () => PhpFpm::make($version)->isInstalled() || PhpFpm::make($version)->install(),
 			])->all(),
 			"Postgres $pgVersion" => fn () => Postgres::make($pgVersion)->isInstalled() || $this->call('service:install', ['service' => 'postgres', 'version' => $pgVersion]) === self::SUCCESS,
-			'Redis' => fn () => $this->call('service:install', ['service' => 'redis']) === self::SUCCESS,
+			CacheServer::make($cache)->label() => fn () => $this->call('service:install', ['service' => $cache]) === self::SUCCESS,
 			// Also covers PHP versions that were already installed (and so skipped above)
 			'Run nginx and PHP-FPM as you' => fn () => $this->call('service:configure') === self::SUCCESS,
 			// So creating projects doesn't keep asking for a password

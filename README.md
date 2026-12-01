@@ -40,6 +40,8 @@ If Windows can't be reached (or you decline its prompt), setup still finishes an
 
 Run `winux doctor` at any time to check that everything is healthy, and `winux doctor --fix` to have winux fix what it can itself: start stopped services, run them as you, create your Postgres role, install the passwordless rules below, and set up the root CA.
 
+Doctor also has a **Laravel for Rust** group: Rust 1.99 or newer (via [rustup](https://rustup.rs), in `~/.cargo/bin`) with the packages it builds with (`build-essential pkg-config libssl-dev`), the [Laravel CLI](https://laravel.com/install.sh) (in `~/.laravel/bin`), and Node.js with npm (found on your PATH, else fnm's or nvm's default version). Until you use Laravel for Rust these rows are for information only (marked `–`) and `--fix` leaves them alone. Once you do, they count, and `--fix` installs what's missing: it shows the commands and the URL of each vendor install script and asks before running it (with `--no-interaction`, `--fix` is your go-ahead). Node is installed with [fnm](https://github.com/Schniz/fnm), without touching your shell's rc files. If `laravel` in your shell is Composer's old `laravel/installer`, which can't create Rust apps, doctor says so: remove it with `composer global remove laravel/installer`.
+
 ### No password prompts for projects
 
 Creating, importing and deleting projects doesn't ask for your password:
@@ -226,7 +228,7 @@ winux service:install postgres 17 # add another version alongside
 
 ```bash
 winux service:status
-winux service:install [nginx|php|postgres|redis|mysql] [version]
+winux service:install [nginx|php|postgres|redis|valkey|mysql] [version]
 winux service:start|stop|restart [service] [version]
 winux service:configure           # run nginx and all PHP-FPM versions as you (see above)
 winux sudoers [--remove]          # check and reload nginx/PHP-FPM without a password (see above)
@@ -234,6 +236,18 @@ winux nginx:restart | php:restart [version] | postgres:restart [version] | redis
 ```
 
 Services are managed with `systemctl`. If systemd isn't running, winux falls back to `service` (and to `pg_ctlcluster` for Postgres clusters), and starts services right after installing them, since nothing starts them at boot.
+
+### Redis or Valkey
+
+[Valkey](https://valkey.io) is the open-source fork of Redis. It speaks the same protocol on the same port (6379), so projects keep `REDIS_HOST`/`CACHE_STORE=redis` and the phpredis extension as they are. Ubuntu 24.04+ and Debian 13+ have it in their own repositories (winux checks with `apt-cache policy valkey-server` and says so when yours doesn't).
+
+```bash
+winux service:install valkey   # stops and disables Redis (asking first), then installs and starts Valkey
+winux service:install redis    # and back again
+winux setup --cache=valkey     # a new machine with Valkey instead of Redis
+```
+
+Only one of them can run, so installing one stops and disables the other. winux remembers your choice (`cache.server` in `~/.winux/config.json`, Redis unless you install Valkey), and `service:start|stop|restart|status` without a service name and `winux doctor` use it. Doctor's **Cache server** check passes when either one is running.
 
 ## SSL
 

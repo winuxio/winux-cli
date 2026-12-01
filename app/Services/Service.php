@@ -71,6 +71,36 @@ abstract class Service
 		return Process::run(['sudo', 'service', $this->serviceName(), 'status'])->successful();
 	}
 
+	/** Whether it starts at boot. Without systemd nothing does, so it's whether it's running */
+	public function isEnabled(): bool
+	{
+		if (Platform::hasSystemd()) {
+			return Process::run(['systemctl', 'is-enabled', '--quiet', $this->serviceName()])->successful();
+		}
+
+		return $this->isActive();
+	}
+
+	/** Stops it and keeps it from starting at boot */
+	public function disable(): bool
+	{
+		if (!Platform::hasSystemd()) {
+			return $this->stop();
+		}
+
+		$commandParts = ['sudo', 'systemctl', 'disable', '--now', $this->serviceName()];
+		info('Running command: ' . implode(' ', $commandParts));
+		$process = Process::timeout(120)->run($commandParts);
+
+		if ($process->failed()) {
+			alert('Failed to disable ' . $this->label() . '.');
+			error($process->errorOutput());
+			return false;
+		}
+
+		return true;
+	}
+
 	public function isInstalled(): bool
 	{
 		return collect($this->packages())->every(fn ($package) => Apt::isInstalled($package));

@@ -9,7 +9,7 @@ use function Laravel\Prompts\{error, table};
 
 class StatusStack extends Command
 {
-	protected $signature = 'service:status {service? : nginx, php, postgres, redis, or mysql (default: the whole stack)}';
+	protected $signature = 'service:status {service? : nginx, php, postgres, redis, valkey, or mysql (default: the whole stack)}';
 
 	protected $description = 'Show whether each service is installed and running';
 

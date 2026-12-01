@@ -31,7 +31,7 @@ afterEach(function () {
 
 it('rejects an unknown service in service:status', function () {
 	expect(Artisan::call('service:status', ['service' => 'foo']))->toBe(1)
-		->and(Artisan::output())->toContain("Unknown service 'foo'. Choose from: nginx, php, postgres, redis, mysql");
+		->and(Artisan::output())->toContain("Unknown service 'foo'. Choose from: nginx, php, postgres, redis, valkey, mysql");
 });
 
 it('rejects a postgres version that is not installed, listing the installed ones', function (string $command, array $arguments) {
