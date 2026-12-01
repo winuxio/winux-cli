@@ -2,11 +2,15 @@
 
 namespace App\Commands\Projects;
 
+use App\Classes\LaravelRust;
 use App\Classes\Project;
 use App\Classes\Scaffold;
+use App\Classes\Toolchain;
 use App\Classes\Winux;
 use App\Commands\Concerns\PreparesProject;
 use App\Enums\Editors;
+use App\Services\CacheServer;
+use App\Enums\Frameworks;
 use App\Enums\GitHubVisibility;
 use App\Enums\Packages;
 use LaravelZero\Framework\Commands\Command;
@@ -24,6 +28,9 @@ class CreateProject extends Command
 	 */
 	protected $signature = 'project:create
 		{projectName? : The new project: a name (created in the current directory), a path, or . for the current directory (asked for when left out)}
+		{--rust : Create a Laravel for Rust app}
+		{--database= : Laravel for Rust: postgres or sqlite (asked for when left out)}
+		{--cache= : Laravel for Rust: the cache and session store, database, redis or valkey (asked for when left out)}
 		{--php= : PHP version (defaults to `winux php:default`)}
 		{--pg= : Postgres version (defaults to `winux postgres:default`)}
 		{--domain=* : Extra domains the site should also answer to}
@@ -88,14 +95,27 @@ class CreateProject extends Command
 			return Command::FAILURE;
 		}
 
+		$framework = $this->chooseFramework((bool) $packages);
+		$rust = $framework === Frameworks::LaravelRust ? $this->rustChoices() : [];
+		if ($framework === null || $rust === null) {
+			return Command::FAILURE;
+		}
+		if ($framework === Frameworks::LaravelRust && $packages) {
+			error('The packages are for Laravel (PHP) projects; leave out --package and --filament with --rust.');
+			return Command::FAILURE;
+		}
+		if ($framework === Frameworks::LaravelRust && (!$this->ensureRustToolchain() || !$this->ensureCacheServer($rust['cache']))) {
+			return Command::FAILURE;
+		}
+
 		Winux::SetupEnvironment();
 
-		$project = $this->prepareProject(...$target);
+		$project = $this->prepareProject(...[...$target, $framework, $rust]);
 		if (!$project) {
 			return Command::FAILURE;
 		}
 
-		if (is_file("{$project->path}/artisan") && is_file("{$project->path}/composer.json")) {
+		if (LaravelRust::isApp($project->path) || (is_file("{$project->path}/artisan") && is_file("{$project->path}/composer.json"))) {
 			error("{$project->path} is already a Laravel app.");
 			note("Set it up with `winux project:import {$project->path}` instead.");
 			return Command::FAILURE;
@@ -106,7 +126,7 @@ class CreateProject extends Command
 			$shown = array_slice($existing, 0, 5);
 			$list = implode(', ', $shown) . (count($existing) > count($shown) ? ', …' : '');
 			// The question stays short: prompts cut off a long one at the terminal's width
-			if ($this->input->isInteractive() && !confirm('Add a Laravel app to this directory?', true, hint: "{$project->path} already has $list")) {
+			if ($this->input->isInteractive() && !confirm("Add a {$framework->label()} app to this directory?", true, hint: "{$project->path} already has $list")) {
 				note('Cancelled. Nothing was created.');
 				return Command::FAILURE;
 			}
@@ -115,11 +135,14 @@ class CreateProject extends Command
 		$hadRepository = $project->hasGitRepository();
 
 		// Never another project's database (e.g. my_app's, for my-app); a deleted project's leftovers can be picked back up
-		if (!$project->claimExistingDatabase()) {
+		if (!$project->usesSqlite() && !$project->claimExistingDatabase()) {
 			return Command::FAILURE;
 		}
 
-		info("Creating project '{$project->name}' at '{$project->path}' (PHP {$project->phpVersion}, Postgres {$project->postgresVersion})");
+		$stack = $framework === Frameworks::LaravelRust
+			? implode(', ', [$framework->label(), $project->usesSqlite() ? 'SQLite' : "Postgres {$project->postgresVersion}", LaravelRust::cacheChoices()[$project->cache] . ' cache'])
+			: "PHP {$project->phpVersion}, Postgres {$project->postgresVersion}";
+		info("Creating project '{$project->name}' at '{$project->path}' ($stack)");
 
 		// Lets create the project now
 		if (!$project->installFramework()) {
@@ -154,10 +177,17 @@ class CreateProject extends Command
 		// A brand-new project has nothing to lose, so migrations run by default without a terminal too
 		$migrated = $this->offerMigrations($project, $this->option('migrate') ? true : null, default: true);
 
+		// Its server rebuilds on save in the background; wait for the first start so "live" below is true
+		$serving = true;
+		if ($framework === Frameworks::LaravelRust) {
+			info('Starting the app server in the background...');
+			$serving = $project->startApp() && $this->call('site:status', ['name' => $project->site->name(), '--wait' => true]) === 0;
+		}
+
 		$this->title('Project created successfully!');
 
 		$interactive = $this->input->isInteractive();
-		$problems = $migrated ? [] : ['migrations failed'];
+		$problems = array_filter([$migrated ? null : 'migrations failed', $serving ? null : "its server isn't running"]);
 
 		// Without a terminal, only what the options ask for happens
 		$git = $this->option('git') || $github !== null
@@ -183,7 +213,7 @@ class CreateProject extends Command
 			}
 		}
 
-		if (!$packages && $interactive) {
+		if (!$packages && $interactive && $framework->usesPhp()) {
 			$chosen = multiselect(
 				'Install any additional packages?',
 				collect(Packages::cases())->mapWithKeys(fn ($package) => [$package->value => "{$package->label()} ({$package->description()})"])->all(),
@@ -224,6 +254,9 @@ class CreateProject extends Command
 			info("{$project->name} is live at https://{$project->getDomain()}");
 		}
 		$this->reportExtraDomains($project);
+		if ($framework === Frameworks::LaravelRust) {
+			note("It rebuilds on save. `winux site:status {$project->site->name()} --wait` waits for the latest build (and shows compiler errors); `winux site:logs {$project->site->name()}` shows its output.");
+		}
 		if (realpath(getcwd()) !== realpath($project->path)) {
 			info("Switch into the new project directory with `cd {$project->path}`.");
 		}
@@ -231,4 +264,100 @@ class CreateProject extends Command
 		return 0;
 	}
 
+	/**
+	 * Laravel (PHP) or Laravel for Rust: --rust, or asked for when nothing else decides it.
+	 */
+	protected function chooseFramework(bool $hasPackages): ?Frameworks
+	{
+		if ($this->option('rust')) {
+			return Frameworks::LaravelRust;
+		}
+		if ($this->option('database') !== null || $this->option('cache') !== null) {
+			error('--database and --cache are for Laravel for Rust apps; add --rust.');
+			return null;
+		}
+		if ($this->option('php') !== null || $hasPackages || !$this->input->isInteractive()) {
+			return Frameworks::Laravel;
+		}
+
+		return select('Which Laravel?', [
+			Frameworks::Laravel->name => 'Laravel (PHP)',
+			Frameworks::LaravelRust->name => 'Laravel for Rust',
+		], default: Frameworks::Laravel->name) === Frameworks::LaravelRust->name ? Frameworks::LaravelRust : Frameworks::Laravel;
+	}
+
+	/**
+	 * The database and cache for a Laravel for Rust app, from the options or asked for.
+	 *
+	 * @return array{database: string, cache: string}|null
+	 */
+	protected function rustChoices(): ?array
+	{
+		$choices = [];
+		foreach (['database' => [LaravelRust::databaseChoices(), 'Which database?', 'postgres'], 'cache' => [LaravelRust::cacheChoices(), 'Which cache (sessions use it too)?', 'database']] as $option => [$values, $question, $default]) {
+			$value = $this->option($option);
+			if ($value !== null && !isset($values[strtolower($value)])) {
+				error("--$option must be " . implode(', ', array_keys($values)) . ", not '$value'.");
+				return null;
+			}
+			$choices[$option] = $value !== null ? strtolower($value)
+				: ($this->input->isInteractive() ? select($question, $values, default: $default) : $default);
+		}
+
+		return $choices;
+	}
+
+	/**
+	 * A Redis or Valkey cache needs one of them running on 6379 (they speak the same protocol, so either will do).
+	 */
+	protected function ensureCacheServer(string $cache): bool
+	{
+		if ($cache === 'database') {
+			return true;
+		}
+
+		if ($running = CacheServer::running()) {
+			if ($running->cacheName() !== $cache) {
+				note("{$running->label()} is running and speaks the Redis protocol, so the app uses it. Switch with `winux service:install $cache`.");
+			}
+			return true;
+		}
+
+		$server = CacheServer::make($cache);
+		if ($server->isInstalled()) {
+			return $server->start() || (error("{$server->label()} didn't start; check `winux doctor`.") && false);
+		}
+
+		if (!$this->input->isInteractive() || !confirm("{$server->label()} isn't installed. Install it now?", true)) {
+			error("The $cache cache needs {$server->label()}: install it with `winux service:install $cache`, or pick --cache=database.");
+			return false;
+		}
+
+		return $this->call('service:install', ['service' => $cache]) === 0;
+	}
+
+	/**
+	 * Rust, the Laravel CLI and Node, offering to install what's missing.
+	 */
+	protected function ensureRustToolchain(): bool
+	{
+		if (!($problems = Toolchain::rustProblems())) {
+			return true;
+		}
+
+		foreach ($problems as $problem) {
+			warning($problem);
+		}
+		if (!$this->input->isInteractive()) {
+			note('Install them (`winux doctor --fix` offers to), then try again.');
+			return false;
+		}
+
+		$installed = (Toolchain::hasRust() || Toolchain::installRust())
+			&& (Toolchain::laravelCli() || Toolchain::installLaravelCli())
+			&& (Toolchain::nodeBinDir() || Toolchain::installNode());
+		Toolchain::flush();
+
+		return $installed && !Toolchain::rustProblems();
+	}
 }

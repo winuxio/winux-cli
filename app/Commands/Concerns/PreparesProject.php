@@ -4,6 +4,7 @@ namespace App\Commands\Concerns;
 
 use App\Classes\Hosts;
 use App\Classes\Project;
+use App\Enums\Frameworks;
 use App\Services\Nginx;
 use App\Services\PhpFpm;
 use App\Services\Postgres;
@@ -60,7 +61,10 @@ trait PreparesProject
 		return [basename($path), dirname($path)];
 	}
 
-	protected function prepareProject(string $name, ?string $directory = null): ?Project
+	/**
+	 * @param array{database?: string, cache?: string} $rust A new Laravel for Rust app's choices
+	 */
+	protected function prepareProject(string $name, ?string $directory = null, ?Frameworks $framework = null, array $rust = []): ?Project
 	{
 		if ($reason = Project::validationError($name, $directory)) {
 			error($reason);
@@ -68,22 +72,16 @@ trait PreparesProject
 		}
 
 		$project = Project::create($name, $this->option('php'), $this->option('pg'), $directory);
+		$project->framework = $framework ?? $project->framework;
+		$project->database = $rust['database'] ?? $project->database;
+		$project->cache = $rust['cache'] ?? $project->cache;
 
-		if (!PhpFpm::isValidVersion($project->phpVersion)) {
-			error("'{$project->phpVersion}' isn't a PHP version (expected something like 8.4).");
+		if ($project->framework->usesPhp() && !$this->preparePhp($project)) {
 			return null;
 		}
 
-		$fpm = PhpFpm::make($project->phpVersion);
-		if (!$fpm->isInstalled()) {
-			warning("PHP {$project->phpVersion} FPM isn't installed.");
-			if (!confirm("Install PHP {$project->phpVersion} now?", true) || !$fpm->install()) {
-				return null;
-			}
-		}
-
 		// An imported project whose .env already connects (even to a non-winux Postgres) needs nothing installed
-		if (!$project->envDatabaseWorks() && ($reason = Postgres::versionError($project->postgresVersion))) {
+		if (!$project->usesSqlite() && !$project->envDatabaseWorks() && ($reason = Postgres::versionError($project->postgresVersion))) {
 			error($reason . ' Or pass --pg.');
 			return null;
 		}
@@ -98,6 +96,25 @@ trait PreparesProject
 		$project->extraDomains = $domains;
 
 		return $project;
+	}
+
+	/** The PHP version must be real and its FPM installed (offering to install it) */
+	protected function preparePhp(Project $project): bool
+	{
+		if (!PhpFpm::isValidVersion($project->phpVersion)) {
+			error("'{$project->phpVersion}' isn't a PHP version (expected something like 8.4).");
+			return false;
+		}
+
+		$fpm = PhpFpm::make($project->phpVersion);
+		if (!$fpm->isInstalled()) {
+			warning("PHP {$project->phpVersion} FPM isn't installed.");
+			if (!confirm("Install PHP {$project->phpVersion} now?", true) || !$fpm->install()) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -131,6 +148,14 @@ trait PreparesProject
 	{
 		$run ??= $this->input->isInteractive() ? confirm('Run database migrations now?', true) : $default;
 		if (!$run) {
+			return true;
+		}
+
+		if (!$project->framework->usesPhp()) {
+			if (!$project->migrate()) {
+				warning('Migrations failed; fix the issue and run `laravel migrate` yourself.');
+				return false;
+			}
 			return true;
 		}
 

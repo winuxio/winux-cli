@@ -6,6 +6,7 @@ use App\Enums\Editors;
 use App\Enums\Frameworks;
 use App\Enums\GitHubVisibility;
 use App\Enums\Packages;
+use App\Services\CacheServer;
 use App\Services\Nginx;
 use App\Services\PhpFpm;
 use App\Services\Postgres;
@@ -27,6 +28,10 @@ class Project
 	public string $slug;
 	public string $path;
 	public Frameworks $framework = Frameworks::Laravel;
+
+	/** Laravel for Rust: 'postgres' or 'sqlite', and the cache (and session) store: 'database', 'redis' or 'valkey' */
+	public string $database = 'postgres';
+	public string $cache = 'database';
 	public Site $site;
 
 	public string $phpVersion;
@@ -113,6 +118,12 @@ class Project
 		}
 
 		$project->site = Site::create($project->getDomain(), $project->path);
+		if (LaravelRust::isApp($project->path)) {
+			$project->framework = Frameworks::LaravelRust;
+			$env = static::readEnv($project->path . '/.env') ?: static::readEnv($project->path . '/.env.example');
+			$project->database = ($env['DB_CONNECTION'] ?? null) === 'sqlite' ? 'sqlite' : 'postgres';
+			$project->cache = ($env['CACHE_STORE'] ?? null) === 'redis' ? CacheServer::chosen() : 'database';
+		}
 
 		// An existing site keeps its PHP version unless one was asked for
 		if ($phpVersion === null && $project->site->exists() && ($sitePhp = $project->site->phpVersion())) {
@@ -167,6 +178,10 @@ class Project
 	#region Meta-Methods
 	public function setupNginx(): bool
 	{
+		if (!$this->framework->usesPhp()) {
+			return $this->setupProxySite();
+		}
+
 		if ($this->site->exists()) {
 			return $this->updateExistingSite();
 		}
@@ -192,6 +207,44 @@ class Project
 	/**
 	 * Re-importing a site that already has an nginx config: keep it, and only apply what was asked for.
 	 */
+	/**
+	 * A site that forwards to the app's own server, on a port of its own (kept when the site already has one).
+	 */
+	protected function setupProxySite(): bool
+	{
+		if ($this->site->exists() && $this->site->isProxy()) {
+			info("{$this->getDomain()} already forwards to port {$this->site->port()}; keeping it.");
+			return (is_file(Certificate::certFile($this->getDomain())) || Certificate::create($this->getDomain(), $this->site->extraDomains()))
+				&& $this->site->enableVerified();
+		}
+		if ($this->site->exists()) {
+			error("{$this->getDomain()} already has a PHP site; delete it first with `winux project:delete {$this->name}` (your files are kept).");
+			return false;
+		}
+
+		if ($reason = Site::unsafePathReason($this->path)) {
+			error($reason);
+			return false;
+		}
+
+		if (!Certificate::create($this->getDomain(), $this->extraDomains)) {
+			return false;
+		}
+
+		if (!$this->site->createAndEnableProxy(Ports::allocate(), $this->extraDomains)) {
+			Certificate::destroy($this->getDomain());
+			return false;
+		}
+
+		return true;
+	}
+
+	/** The port the app's server listens on, from its forwarding site */
+	public function port(): ?int
+	{
+		return $this->site->port();
+	}
+
 	protected function updateExistingSite(): bool
 	{
 		info("{$this->getDomain()} already has an nginx config; keeping it.");
@@ -221,6 +274,10 @@ class Project
 	 */
 	public function setupDatabase(bool $reuse = false): bool
 	{
+		if ($this->usesSqlite()) {
+			return true;
+		}
+
 		$this->dbPassword = Postgres::generatePassword();
 		return $this->postgres()->createAll($this->dbName, $this->dbUser, $this->dbPassword, $reuse || $this->reuseDatabase);
 	}
@@ -286,6 +343,17 @@ class Project
 	 */
 	public function envDatabase(): ?array
 	{
+		// Laravel for Rust: DB_CONNECTION=postgres with a DATABASE_URL
+		if ($this->envValue('DB_CONNECTION') === 'postgres' && ($url = parse_url((string) $this->envValue('DATABASE_URL'))) && ($database = ltrim($url['path'] ?? '', '/'))) {
+			return [
+				'host' => $url['host'] ?? '127.0.0.1',
+				'port' => (int) ($url['port'] ?? 5432),
+				'database' => rawurldecode($database),
+				'username' => rawurldecode($url['user'] ?? $database),
+				'password' => rawurldecode($url['pass'] ?? ''),
+			];
+		}
+
 		if ($this->envValue('DB_CONNECTION') !== 'pgsql' || !($database = $this->envValue('DB_DATABASE'))) {
 			return null;
 		}
@@ -374,7 +442,96 @@ class Project
 
 	public function initEnv(): bool
 	{
+		if ($this->framework === Frameworks::LaravelRust) {
+			return $this->configureLaravelRust();
+		}
+
 		return $this->updateEnv($this->envValues());
+	}
+
+	public function usesSqlite(): bool
+	{
+		return $this->framework === Frameworks::LaravelRust && $this->database === 'sqlite';
+	}
+
+	protected function configureLaravelRust(): bool
+	{
+		$options = [
+			'url' => "https://{$this->getDomain()}",
+			'port' => $this->port(),
+			'database' => $this->database,
+			'cache' => $this->cache,
+		];
+		if (!$this->usesSqlite()) {
+			// An imported app whose DATABASE_URL already connects keeps it
+			$options['databaseUrl'] = $this->keepEnvDatabase
+				? (string) $this->envValue('DATABASE_URL')
+				: LaravelRust::postgresUrl($this->dbUser, $this->dbPassword, $this->dbName, $this->postgres()->getPort());
+		}
+
+		if (!LaravelRust::configure($this->path, $options)) {
+			return false;
+		}
+
+		// Only a convenience for agents, so a guide that can't be written doesn't fail the project
+		LaravelRust::addAgentGuide($this->path, $this->site->name(), $this->getDomain());
+		return true;
+	}
+
+	/**
+	 * Run the app's dev server (rebuilding on save) as a background service, and wait for it to answer.
+	 */
+	public function startApp(): bool
+	{
+		$laravel = Toolchain::laravelCli() ?? 'laravel';
+		$process = SiteProcess::make($this->site->name());
+
+		if (!$process->install($this->path, [$laravel, 'dev'], [], Toolchain::pathDirs()) || !$process->start()) {
+			error("Couldn't start {$this->name}'s server; see `winux site:logs {$this->site->name()}`.");
+			return false;
+		}
+
+		return true;
+	}
+
+	/** `laravel dev` runs its server, queue worker and Vite through the project's npm packages */
+	protected function installNodeDependencies(): bool
+	{
+		if (is_dir($this->path . '/node_modules') || !is_file($this->path . '/package.json')) {
+			return true;
+		}
+
+		info('Installing npm dependencies...');
+		$process = Process::path($this->path)->env(['PATH' => Toolchain::path()])->forever()->run(
+			['npm', is_file($this->path . '/package-lock.json') ? 'ci' : 'install'],
+			function ($type, $buffer) {
+				echo $buffer;
+			}
+		);
+		if ($process->failed()) {
+			error("npm couldn't install the dependencies. Fix the problem above, then run `npm install` in {$this->path}.");
+			return false;
+		}
+
+		return true;
+	}
+
+	/** Run a Laravel for Rust console command with the Laravel CLI */
+	protected function runLaravel(array $arguments, string $success): bool
+	{
+		$process = Process::path($this->path)->env(['PATH' => Toolchain::path()])->forever()->run([Toolchain::laravelCli() ?? 'laravel', ...$arguments]);
+		if ($process->failed()) {
+			error('`laravel ' . implode(' ', $arguments) . '` failed: ' . trim($process->errorOutput() ?: $process->output()));
+			return false;
+		}
+
+		info($success);
+		return true;
+	}
+
+	public function migrate(): bool
+	{
+		return LaravelRust::migrate($this->path, Toolchain::pathDirs());
 	}
 
 	/**
@@ -382,6 +539,10 @@ class Project
 	 */
 	public function configureEnv(): bool
 	{
+		if ($this->framework === Frameworks::LaravelRust) {
+			return $this->configureLaravelRust();
+		}
+
 		$values = $this->envValues();
 		$overwrite = array_intersect_key($values, array_flip(['APP_URL', 'DB_CONNECTION', 'DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME', 'DB_PASSWORD']));
 		$fillMissing = array_diff_key($values, $overwrite);
@@ -585,6 +746,10 @@ class Project
 	 */
 	public function installDependencies(): bool
 	{
+		if ($this->framework === Frameworks::LaravelRust) {
+			return $this->installNodeDependencies();
+		}
+
 		if (is_file($this->path . '/vendor/autoload.php') || !is_file($this->path . '/composer.json')) {
 			return true;
 		}
@@ -615,6 +780,10 @@ class Project
 	 */
 	public function ensureAppKey(): bool
 	{
+		if ($this->framework === Frameworks::LaravelRust) {
+			return ($this->envValue('APP_KEY') ?? '') !== '' || $this->runLaravel(['key:generate', '--no-interaction'], 'Generated APP_KEY.');
+		}
+
 		if (($this->envValue('APP_KEY') ?? '') !== '' || !is_file($this->path . '/artisan')) {
 			return true;
 		}
@@ -710,6 +879,13 @@ class Project
 	{
 		$success = true;
 
+		// The app's server goes first, so nothing is still serving (or rebuilding) the files
+		$process = SiteProcess::make($this->site->name());
+		if ($process->isInstalled() && !$process->remove()) {
+			warning("Couldn't remove {$this->name}'s background service; see `systemctl --user status {$process->unitName()}`.");
+			$success = false;
+		}
+
 		if ($this->site->exists() || $this->site->isEnabled()) {
 			$extraDomains = $this->site->exists() ? $this->site->extraDomains() : [];
 
@@ -803,6 +979,7 @@ class Project
 	{
 		return match ($this->framework) {
 			Frameworks::Laravel => $this->installLaravel(),
+			Frameworks::LaravelRust => LaravelRust::create($this->name, dirname($this->path), Toolchain::pathDirs()),
 		};
 	}
 

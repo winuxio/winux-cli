@@ -93,3 +93,39 @@ function captureOutput(callable $callback): string
 
 	return $output->fetch();
 }
+
+/** A winux site whose project is a Laravel for Rust app (so doctor treats Rust as in use) */
+function rustProject(string $root, string $name = 'rusty'): string
+{
+	legacySite($root, $name);
+	File::copy(__DIR__ . '/Fixtures/laravel-rust/Cargo.toml', "$root/projects/$name/Cargo.toml");
+
+	return "$root/projects/$name";
+}
+
+/** An executable that does nothing (the faked processes decide what it prints) */
+function fakeExecutable(string $path): string
+{
+	File::ensureDirectoryExists(dirname($path));
+	File::put($path, '');
+	chmod($path, 0755);
+
+	return $path;
+}
+
+/**
+ * Lays out a fresh Laravel for Rust app in $path: the fixture files, plus the rest of LISTING.txt as
+ * empty files (names with an extension) or directories.
+ */
+function laravelRustApp(string $path): void
+{
+	$fixtures = __DIR__ . '/Fixtures/laravel-rust';
+	File::copyDirectory($fixtures, $path);
+	@unlink("$path/LISTING.txt");
+
+	foreach (file("$fixtures/LISTING.txt", FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $name) {
+		if (!file_exists("$path/$name")) {
+			str_contains(ltrim($name, '.'), '.') ? File::put("$path/$name", '') : File::ensureDirectoryExists("$path/$name");
+		}
+	}
+}

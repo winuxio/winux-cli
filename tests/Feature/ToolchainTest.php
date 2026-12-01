@@ -11,16 +11,6 @@ use Illuminate\Support\Facades\Process;
 use Laravel\Prompts\Key;
 use Laravel\Prompts\Prompt;
 
-/** An executable that does nothing (the faked processes decide what it prints) */
-function fakeExecutable(string $path): string
-{
-	File::ensureDirectoryExists(dirname($path));
-	File::put($path, '');
-	chmod($path, 0755);
-
-	return $path;
-}
-
 /**
  * Fakes every process. `--version` prints what $versions says for that executable; the installers
  * create the executables they would install. $state['installed'] lists the apt packages that are.
@@ -297,7 +287,7 @@ it('shows the Laravel for Rust checks without failing on them until you use Rust
 });
 
 it('fails and fixes the Laravel for Rust checks once you use Rust', function () {
-	Settings::set('rust.enabled', true);
+	rustProject($this->root);
 	fakeToolchainProcesses($this->root, [
 		"{$this->root}/.cargo/bin/rustc" => 'rustc 1.100.1 (20ddd0171 2026-11-25)',
 		"{$this->root}/.laravel/bin/laravel" => 'Laravel CLI 0.3.0',
@@ -313,7 +303,7 @@ it('fails and fixes the Laravel for Rust checks once you use Rust', function () 
 });
 
 it('warns when Composer\'s installer is what `laravel` runs', function () {
-	Settings::set('rust.enabled', true);
+	rustProject($this->root);
 	$legacy = fakeExecutable("{$this->root}/.config/composer/vendor/bin/laravel");
 	$cli = fakeExecutable("{$this->root}/.laravel/bin/laravel");
 	Toolchain::usePath(dirname($legacy));

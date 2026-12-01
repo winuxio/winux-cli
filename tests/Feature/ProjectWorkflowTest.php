@@ -185,6 +185,7 @@ it('asks before adding the app to a directory with files', function () {
 	File::put("{$this->root}/work/blog/README.md", "# Blog\n");
 
 	$this->artisan('project:create', ['projectName' => 'blog'])
+		->expectsChoice('Which Laravel?', 'Laravel', ['Laravel', 'LaravelRust', 'Laravel (PHP)', 'Laravel for Rust'])
 		->expectsConfirmation('Add a Laravel app to this directory?', 'no')
 		->expectsOutputToContain('Cancelled. Nothing was created.')
 		->assertFailed();
@@ -226,6 +227,7 @@ it('takes . or a path at the name prompt', function () {
 
 	$this->artisan('project:create')
 		->expectsQuestion('Project name', '.')
+		->expectsChoice('Which Laravel?', 'Laravel', ['Laravel', 'LaravelRust', 'Laravel (PHP)', 'Laravel for Rust'])
 		->expectsConfirmation('Add a Laravel app to this directory?', 'no')
 		->assertFailed();
 });

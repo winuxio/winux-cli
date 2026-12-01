@@ -5,6 +5,7 @@ namespace App\Commands\Projects;
 use App\Classes\Winux;
 use App\Commands\Concerns\PreparesProject;
 use App\Enums\Editors;
+use App\Enums\Frameworks;
 use LaravelZero\Framework\Commands\Command;
 
 use function Laravel\Prompts\{alert, confirm, error, info, select, warning};
@@ -47,7 +48,9 @@ class ImportProject extends Command
 			return self::FAILURE;
 		}
 
-		info("Importing project '{$project->name}' at '{$project->path}' (PHP {$project->phpVersion}, Postgres {$project->postgresVersion})");
+		$rust = $project->framework === Frameworks::LaravelRust;
+		$stack = $rust ? $project->framework->label() . ($project->usesSqlite() ? ', SQLite' : ", Postgres {$project->postgresVersion}") : "PHP {$project->phpVersion}, Postgres {$project->postgresVersion}";
+		info("Importing project '{$project->name}' at '{$project->path}' ($stack)");
 
 		if (!$project->setupNginx()) {
 			alert('Failed to create the nginx site.');
@@ -58,7 +61,7 @@ class ImportProject extends Command
 			return self::FAILURE;
 		}
 
-		if (!$project->setupImportedDatabase()) {
+		if (!$project->usesSqlite() && !$project->setupImportedDatabase()) {
 			alert('Failed to create all required postgres resources.');
 			return self::FAILURE;
 		}
@@ -83,6 +86,12 @@ class ImportProject extends Command
 
 		$migrated = $this->offerMigrations($project, $this->option('migrate') ? true : null);
 
+		$serving = true;
+		if ($rust) {
+			info('Starting the app server in the background (the first build can take a few minutes)...');
+			$serving = $project->startApp() && $this->call('site:status', ['name' => $project->site->name(), '--wait' => true, '--timeout' => 900]) === 0;
+		}
+
 		$this->title('Project imported successfully!');
 
 		if ($this->input->isInteractive() && confirm('Do you want to open the project in your IDE?', true)) {
@@ -97,10 +106,11 @@ class ImportProject extends Command
 			$project->openBrowser();
 		}
 
-		if ($migrated) {
+		$problems = array_filter([$migrated ? null : 'its migrations failed', $serving ? null : "its server isn't running"]);
+		if (!$problems) {
 			info("{$project->name} is live at https://{$project->getDomain()}");
 		} else {
-			warning("{$project->name} is served at https://{$project->getDomain()}, but its migrations failed (see above).");
+			warning("{$project->name} is served at https://{$project->getDomain()}, but " . implode(' and ', $problems) . ' (see above).');
 		}
 		$this->reportExtraDomains($project);
 

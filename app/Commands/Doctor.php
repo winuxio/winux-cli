@@ -3,6 +3,7 @@
 namespace App\Commands;
 
 use App\Classes\AptRepository;
+use App\Classes\LaravelRust;
 use App\Classes\Mkcert;
 use App\Classes\Platform;
 use App\Classes\Releases;
@@ -24,6 +25,8 @@ use function Laravel\Prompts\{confirm, error, info, note, table, warning};
 
 class Doctor extends Command
 {
+	protected ?bool $rustRequired = null;
+
 	protected $signature = 'doctor
 		{--fix : Fix the problems winux can fix itself}
 		{--upgrade : Apply the setup changes of a new version (self-update runs this)}';
@@ -259,12 +262,24 @@ class Doctor extends Command
 			fn () => Toolchain::installNode($force),
 			!$required
 		);
+
+		// Their servers run as systemd user services, which stop at logout (or never start) without linger
+		if ($required) {
+			$this->check(
+				'  App servers run without a login',
+				Platform::lingerEnabled(),
+				Platform::lingerEnabled() ? 'linger on' : 'linger off',
+				'Run `sudo loginctl enable-linger ' . (ServiceUser::resolve()['name'] ?? '$USER') . '`.',
+				fn () => Platform::enableLinger()
+			);
+		}
 	}
 
 	/** Whether the Laravel for Rust checks count as failures */
 	protected function rustRequired(): bool
 	{
-		return (bool) Settings::get('rust.enabled', false);
+		return $this->rustRequired ??= collect(Site::all())
+			->contains(fn (Site $site) => ($path = $site->projectPath()) && LaravelRust::isApp($path));
 	}
 
 	/** A note when $command is in $dir but your shell can't find it there yet (installers edit rc files) */
