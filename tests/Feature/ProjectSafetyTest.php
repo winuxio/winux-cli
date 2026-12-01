@@ -203,6 +203,7 @@ it('stops when you decline the leftover database', function () {
 	fakeProjectProcesses(['databases' => ['my_app'], 'users' => ['my_app']]);
 
 	$this->artisan('project:create', ['projectName' => 'my-app'])
+		->expectsChoice('Which Laravel?', 'Laravel', ['Laravel', 'LaravelRust', 'Laravel (PHP)', 'Laravel for Rust'])
 		->expectsConfirmation('Reuse them? Their data is kept, and the user gets a new password.', 'no')
 		->assertFailed();
 

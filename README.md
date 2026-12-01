@@ -189,6 +189,26 @@ Import is safe to run on a project that's already set up, or one that's half set
 
 `*.local.winux.io` resolves to `127.0.0.1` through public DNS, so no hosts file edits are needed.
 
+### Laravel for Rust
+
+```bash
+winux project:create shop --rust                                    # asks for the database and cache
+winux project:create shop --rust --database=sqlite --cache=valkey   # or say up front
+winux project:import shop                                           # an existing Laravel for Rust checkout is recognized by its Cargo.toml
+```
+
+`project:create` asks **Which Laravel?** when you don't pass `--rust` (or `--php`/`--package`, which mean PHP). A [Laravel for Rust](https://laravel.com/rust/docs) app is its own HTTP server, so instead of PHP-FPM:
+
+- **Server:** the app gets a port of its own (8100–8999, `SERVER_PORT` in `.env`), and its site forwards `https://shop.local.winux.io` to it (WebSockets included). Its `laravel dev` runs as a background service (see [App servers](#app-servers)) that rebuilds and restarts on save, with Vite for hot reload. While a build fails or the server is stopped, the site shows a page with the compiler error and what to run.
+- **Database:** PostgreSQL (a database and user of its own, as for PHP projects, in `DATABASE_URL`) or SQLite (`database/database.sqlite`; winux switches the `database-sqlite` Cargo feature on).
+- **Cache:** database, Redis or Valkey. Sessions use the same store; the queue stays on the database. Redis and Valkey are interchangeable to the app, and winux installs or starts the one you pick when neither is running.
+- **HTTPS:** winux adds `middleware.trust_proxies(["127.0.0.1/32"])` to `src/app.rs`, so the app sees requests as `https://` and builds its URLs that way.
+- **Agents:** winux adds a **Local development (winux)** section to `AGENTS.md`: run `cargo check`, or `winux site:status shop --wait`, which waits for the rebuilt site and exits non-zero with the compiler error when the build fails; never `laravel dev` (it's already running) or `cargo clean` (it wipes the build cache every Laravel for Rust app shares).
+- **Delete:** `project:delete` also removes the app's background service.
+- **Not needed:** PHP versions, `site:php`, Composer and the package checklist are PHP only.
+
+It needs Rust 1.99+, the [Laravel CLI](https://laravel.com/rust/docs/installation) (not Composer's older `laravel/installer`) and Node.js. `project:create --rust` offers to install whichever is missing, showing each installer's URL first, and `winux doctor` checks them once you have a Rust project.
+
 ## Sites
 
 The `site:*` commands work on any site, including ones created by older versions of winux or edited by hand. Only the lines winux owns (`server_name` and the php-fpm socket) are changed. Each edit is backed up to `~/.winux/backups/`, validated with `nginx -t`, and rolled back if validation fails. Run inside a project directory, they act on that project's site; otherwise pass `--site=<name>`.

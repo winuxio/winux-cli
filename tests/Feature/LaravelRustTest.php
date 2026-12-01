@@ -7,23 +7,6 @@ use Illuminate\Process\PendingProcess;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
 
-/**
- * Lays out a fresh Laravel for Rust app in $path: the fixture files, plus the rest of LISTING.txt as
- * empty files (names with an extension) or directories.
- */
-function laravelRustApp(string $path): void
-{
-	$fixtures = __DIR__ . '/../Fixtures/laravel-rust';
-	File::copyDirectory($fixtures, $path);
-	@unlink("$path/LISTING.txt");
-
-	foreach (file("$fixtures/LISTING.txt", FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $name) {
-		if (!file_exists("$path/$name")) {
-			str_contains(ltrim($name, '.'), '.') ? File::put("$path/$name", '') : File::ensureDirectoryExists("$path/$name");
-		}
-	}
-}
-
 /** Fakes `laravel new <name> --rust` creating the app in its working directory; $fail makes it fail instead */
 function fakeLaravelNew(bool $fail = false): void
 {
