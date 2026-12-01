@@ -8,13 +8,15 @@ use App\Classes\Platform;
 use App\Classes\Releases;
 use App\Classes\ServiceUser;
 use App\Classes\Site;
+use App\Classes\Settings;
 use App\Classes\Sudoers;
+use App\Classes\Toolchain;
 use App\Classes\UpdateCheck;
 use App\Classes\Upgrades;
+use App\Services\CacheServer;
 use App\Services\Nginx;
 use App\Services\PhpFpm;
 use App\Services\Postgres;
-use App\Services\Redis;
 use Closure;
 use LaravelZero\Framework\Commands\Command;
 
@@ -28,7 +30,7 @@ class Doctor extends Command
 
 	protected $description = 'Check this machine is set up correctly for winux (and fix it with --fix)';
 
-	/** @var array<int, array{0: string, 1: bool, 2: string, 3: string, 4: ?Closure}> name, ok, details, hint, repair */
+	/** @var array<int, array{0: string, 1: bool, 2: string, 3: string, 4: ?Closure, 5: bool}> name, ok, details, hint, repair, informational */
 	protected array $checks = [];
 
 	public function handle(): int
@@ -51,7 +53,7 @@ class Doctor extends Command
 
 		// An upgrade only touches what the new version changed; --fix takes on everything it can
 		$repairable = collect($this->checks)
-			->filter(fn ($check) => !$check[1] && $check[4] !== null)
+			->filter(fn ($check) => !$check[1] && !$check[5] && $check[4] !== null)
 			->when($upgrade, fn ($checks) => $checks->filter(fn ($check) => in_array(trim($check[0]), Upgrades::pendingChecks(), true)));
 
 		if (($this->option('fix') || $upgrade) && $repairable->isNotEmpty()) {
@@ -72,7 +74,7 @@ class Doctor extends Command
 			$this->render();
 		}
 
-		$failures = collect($this->checks)->reject(fn ($check) => $check[1]);
+		$failures = collect($this->checks)->reject(fn ($check) => $check[1] || $check[5]);
 
 		// The machine has a version's changes once its checks pass (or don't apply here)
 		if ($failures->every(fn ($check) => !in_array(trim($check[0]), Upgrades::pendingChecks(), true))) {
@@ -100,6 +102,7 @@ class Doctor extends Command
 	protected function runChecks(): void
 	{
 		$this->checks = [];
+		Toolchain::flush();
 
 		$available = UpdateCheck::available();
 		$this->check('winux', $available === null, (Releases::current() ?? config('app.version')) . ($available ? " ($available available)" : ''), 'Run `winux self-update`.');
@@ -168,8 +171,16 @@ class Doctor extends Command
 			);
 		}
 
-		$redis = Redis::make();
-		$this->check('Redis', $redis->isInstalled() && $redis->isActive(), $this->state($redis), 'Run `winux service:install redis`.', $redis->isInstalled() ? fn () => $redis->start() : null);
+		// Redis or Valkey, whichever is running: they share port 6379
+		$cache = CacheServer::make();
+		$running = CacheServer::running();
+		$this->check(
+			'Cache server',
+			$running !== null,
+			$running ? $running->label() . ' running' : "{$cache->label()} {$this->state($cache)}",
+			"Run `winux service:install {$cache->cacheName()}`.",
+			!$running && $cache->isInstalled() ? fn () => $cache->start() : null
+		);
 
 		// Pre-mkcert CAs are adopted in place (a copy within ~/.winux) so the checks below see them
 		Mkcert::adoptLegacyRoot();
@@ -181,23 +192,113 @@ class Doctor extends Command
 		if (Platform::isWsl() && Mkcert::hasRootCA()) {
 			$this->check('Root CA trusted by Windows', Mkcert::isTrustedByWindows(), '', 'Run `winux ssl:root:install` and accept the Windows prompt.', $sslRoot);
 		}
+
+		$this->rustChecks();
+	}
+
+	/**
+	 * What Laravel for Rust apps need. Until you have one, they're shown for information only: a machine
+	 * without Rust isn't broken.
+	 */
+	protected function rustChecks(): void
+	{
+		$required = $this->rustRequired();
+		$problems = Toolchain::rustProblems();
+		$force = !$this->input->isInteractive();
+
+		$this->check('Laravel for Rust', empty($problems), $required ? (empty($problems) ? 'ready' : 'missing pieces below') : 'only needed for Rust apps', '', null, !$required);
+
+		$rust = Toolchain::rustVersion();
+		$this->check(
+			'  Rust ' . Toolchain::MIN_RUST . '+',
+			Toolchain::hasRust(),
+			$rust ? $rust . $this->notOnPath(Toolchain::cargoBin(), 'rustc') : 'not installed',
+			$rust ? 'Run `rustup update stable`.' : 'Run `winux doctor --fix`, or install it from https://rustup.rs.',
+			fn () => Toolchain::installRust($force),
+			!$required
+		);
+
+		$packages = Toolchain::missingBuildPackages();
+		$this->check(
+			'  Rust build packages',
+			empty($packages),
+			$packages ? 'missing ' . implode(' ', $packages) : implode(' ', Toolchain::BUILD_PACKAGES),
+			'Run `sudo apt-get install ' . implode(' ', Toolchain::BUILD_PACKAGES) . '`.',
+			fn () => Toolchain::installRust($force),
+			!$required
+		);
+
+		$cli = Toolchain::laravelCli();
+		$this->check(
+			'  Laravel CLI',
+			$cli !== null,
+			$cli ? Toolchain::laravelCliVersion() . " ($cli)" . $this->notOnPath(dirname($cli), 'laravel') : 'not installed',
+			'Run `winux doctor --fix`, or `curl -fsSL ' . Toolchain::LARAVEL_CLI_URL . ' | sh`.',
+			fn () => Toolchain::installLaravelCli($force),
+			!$required
+		);
+
+		// Composer's old installer is also called `laravel`, but can't create Rust apps
+		if ($legacy = Toolchain::legacyLaravelInstaller()) {
+			$this->check(
+				'  `laravel` is the Laravel CLI',
+				false,
+				"$legacy is Composer's laravel/installer" . ($cli ? ' and comes first on your PATH' : ''),
+				'Run `composer global remove laravel/installer`.',
+				null,
+				!$required
+			);
+		}
+
+		$node = Toolchain::nodeBinDir();
+		$this->check(
+			'  Node.js',
+			$node !== null,
+			$node ? Toolchain::nodeVersion() . " ($node)" : 'not installed',
+			'Run `winux doctor --fix` to install it with fnm.',
+			fn () => Toolchain::installNode($force),
+			!$required
+		);
+	}
+
+	/** Whether the Laravel for Rust checks count as failures */
+	protected function rustRequired(): bool
+	{
+		return (bool) Settings::get('rust.enabled', false);
+	}
+
+	/** A note when $command is in $dir but your shell can't find it there yet (installers edit rc files) */
+	protected function notOnPath(string $dir, string $command): string
+	{
+		$path = explode(':', (string) getenv('PATH'));
+
+		return is_file("$dir/$command") && !in_array($dir, $path, true) ? ' (not on PATH yet: open a new terminal)' : '';
 	}
 
 	protected function render(): void
 	{
 		table(
 			['Check', 'OK', 'Details'],
-			collect($this->checks)->map(fn ($check) => [$check[0], $check[1] ? '<fg=green>✓</>' : '<fg=red;options=bold>✗</>', $check[2]])->all()
+			collect($this->checks)->map(fn ($check) => [
+				$check[0],
+				match (true) {
+					$check[1] => '<fg=green>✓</>',
+					$check[5] => '<fg=yellow>–</>',
+					default => '<fg=red;options=bold>✗</>',
+				},
+				$check[2],
+			])->all()
 		);
 	}
 
 	/**
 	 * @param string $fix How to fix it by hand
 	 * @param Closure|null $repair Fixes it (for --fix), returning whether that worked
+	 * @param bool $informational Shown, but never a failure (and --fix leaves it alone)
 	 */
-	protected function check(string $name, bool $ok, string $details = '', string $fix = '', ?Closure $repair = null): void
+	protected function check(string $name, bool $ok, string $details = '', string $fix = '', ?Closure $repair = null, bool $informational = false): void
 	{
-		$this->checks[] = [$name, $ok, $details, $fix, $repair];
+		$this->checks[] = [$name, $ok, $details, $fix, $repair, $informational];
 	}
 
 	protected function state($service): string
