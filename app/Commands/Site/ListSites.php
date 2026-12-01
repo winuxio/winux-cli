@@ -12,7 +12,7 @@ class ListSites extends Command
 {
 	protected $signature = 'site:list';
 
-	protected $description = 'List sites with their domains, PHP version, and project path';
+	protected $description = 'List sites with their domains, PHP version (or app server port), and project path';
 
 	public function handle(): int
 	{
@@ -27,8 +27,8 @@ class ListSites extends Command
 		table(
 			['Site', 'Enabled', 'PHP', 'Extra domains', 'Path'],
 			collect($sites)->map(function (Site $site) use ($installed) {
-				$php = $site->phpVersion() ?? '-';
-				if ($php !== '-' && !in_array($php, $installed, true)) {
+				$php = $site->phpVersion() ?? ($site->isProxy() ? "app on :{$site->port()}" : '-');
+				if ($site->phpVersion() && !in_array($php, $installed, true)) {
 					$php .= ' (not installed)';
 				}
 

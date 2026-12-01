@@ -86,6 +86,33 @@ class Platform
 		return static::$systemd ?? is_dir('/run/systemd/system');
 	}
 
+	/**
+	 * Whether your systemd user services keep running without a login session (and start at boot).
+	 * Without it, WSL stops them once the last terminal closes.
+	 */
+	public static function lingerEnabled(): bool
+	{
+		$user = ServiceUser::current()['name'] ?? null;
+		if ($user === null) {
+			return false;
+		}
+
+		if (is_file(rtrim((string) config('winux.paths.linger', '/var/lib/systemd/linger'), '/') . "/$user")) {
+			return true;
+		}
+
+		$process = Process::run(['loginctl', 'show-user', $user, '--property=Linger', '--value']);
+		return $process->successful() && trim($process->output()) === 'yes';
+	}
+
+	/** One-time, via sudo: lets your user services (winux's app servers) run without a login session */
+	public static function enableLinger(): bool
+	{
+		$user = ServiceUser::current()['name'] ?? null;
+
+		return $user !== null && Process::run(['sudo', 'loginctl', 'enable-linger', $user])->successful();
+	}
+
 	public static function commandExists(string $command): bool
 	{
 		return Process::run(['sh', '-c', 'command -v ' . escapeshellarg($command)])->successful();

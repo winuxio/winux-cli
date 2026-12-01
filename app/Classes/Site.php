@@ -11,6 +11,8 @@ use function Laravel\Prompts\{alert, error, info, warning};
 /**
  * A site is an nginx config in ~/.winux/sites/available named after its primary domain.
  * The config file itself is the source of truth for its domains, root, and PHP version.
+ * A PHP site passes requests to PHP-FPM; a forwarding (proxy) site passes them to an app server
+ * on a local port, which winux runs in the background (SiteProcess).
  */
 class Site
 {
@@ -104,9 +106,29 @@ class Site
 		return array_values(array_diff($this->domains(), [$this->domain]));
 	}
 
+	/** The site's short name: its domain without the winux suffix (e.g. 'shop' for shop.local.winux.io) */
+	public function name(): string
+	{
+		$suffix = '.' . config('winux.nginx.domain');
+
+		return str_ends_with($this->domain, $suffix) ? substr($this->domain, 0, -strlen($suffix)) : $this->domain;
+	}
+
+	/** Null for a forwarding site: its app server isn't PHP */
 	public function phpVersion(): ?string
 	{
-		return $this->config()->phpVersion();
+		return $this->isProxy() ? null : $this->config()->phpVersion();
+	}
+
+	/** The local port a forwarding site passes requests to, or null for a PHP site */
+	public function port(): ?int
+	{
+		return $this->exists() ? $this->config()->port() : null;
+	}
+
+	public function isProxy(): bool
+	{
+		return $this->port() !== null;
 	}
 
 	/** The project directory (the web root without its trailing /public). */
@@ -290,6 +312,37 @@ class Site
 			return false;
 		}
 
+		return $this->enableNew();
+	}
+
+	/**
+	 * Like createAndEnable(), for a site that forwards requests to an app server on a local port.
+	 */
+	public function createAndEnableProxy(int $port, array $extraDomains = []): bool
+	{
+		if ($this->exists()) {
+			warning("{$this->configFile} already exists; leaving it untouched.");
+			return $this->enableVerified();
+		}
+
+		if ($reason = static::unsafePathReason((string) $this->path) ?? static::unsafePathReason(SiteProcess::make($this->name())->runPath())) {
+			error($reason);
+			return false;
+		}
+
+		// nginx serves this page while the app is down, so it has to exist before the first request
+		SiteProcess::make($this->name())->ensureDownPage();
+
+		if (!$this->save($this->generateProxy($port, $extraDomains))) {
+			return false;
+		}
+
+		return $this->enableNew();
+	}
+
+	/** Enables a site that was just written, removing it again if nginx rejects it */
+	protected function enableNew(): bool
+	{
 		if (!$this->enableVerified()) {
 			$this->disable();
 			$this->delete();
@@ -368,6 +421,17 @@ class Site
 			['{{SERVER_NAMES}}', '{{PROJECT_DOMAIN}}', '{{PROJECT_PATH}}', '{{SSL_CERT_PATH}}', '{{PHP_VERSION}}'],
 			[$serverNames, $this->domain, $this->path, Nginx::CertPath(), $phpVersion ?? Settings::phpVersion()],
 			File::get(storage_path('templates/site-template.conf'))
+		);
+	}
+
+	public function generateProxy(int $port, array $extraDomains = []): string
+	{
+		$serverNames = implode(' ', array_unique([$this->domain, ...$extraDomains]));
+
+		return str_replace(
+			['{{SERVER_NAMES}}', '{{PROJECT_DOMAIN}}', '{{PROJECT_PATH}}', '{{SSL_CERT_PATH}}', '{{PORT}}', '{{RUN_PATH}}', '{{SITE_NAME}}'],
+			[$serverNames, $this->domain, $this->path, Nginx::CertPath(), $port, SiteProcess::make($this->name())->runPath(), $this->name()],
+			File::get(storage_path('templates/proxy-site-template.conf'))
 		);
 	}
 
