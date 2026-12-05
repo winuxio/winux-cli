@@ -59,7 +59,7 @@ class ServeSite extends Command
 			$line = DevOutputParser::stripAnsi($line);
 			$log->write($line);
 			if ($parser->feed($line)) {
-				$process->writeStatus($parser->state, $parser->error, $parser->port);
+				$process->writeStatus($parser->state, $parser->error, $parser->port, $parser->stale);
 			}
 		};
 

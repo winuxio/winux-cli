@@ -296,9 +296,9 @@ class SiteProcess
 	#region Status
 	/**
 	 * What the app server is doing. 'stopped' whenever its service isn't running; 'failed' also when
-	 * systemd gave up restarting it.
+	 * systemd gave up restarting it. stale: failed, but the previous build still answers requests.
 	 *
-	 * @return array{state: 'stopped'|'building'|'running'|'failed', error: ?string, port: ?int, since: ?string}
+	 * @return array{state: 'stopped'|'building'|'running'|'failed', error: ?string, port: ?int, since: ?string, stale: bool}
 	 */
 	public function status(): array
 	{
@@ -313,16 +313,17 @@ class SiteProcess
 				'error' => $failed ? ($saved['error'] ?? "The service failed. See `winux site:logs {$this->name}`.") : null,
 				'port' => $saved['port'],
 				'since' => $saved['state'] === ($failed ? 'failed' : 'stopped') ? $saved['since'] : null,
+				'stale' => false,
 			];
 		}
 
-		return $saved['state'] === 'stopped' ? ['state' => 'building', 'error' => null, 'port' => $saved['port'], 'since' => null] : $saved;
+		return $saved['state'] === 'stopped' ? ['state' => 'building', 'error' => null, 'port' => $saved['port'], 'since' => null, 'stale' => false] : $saved;
 	}
 
 	/**
 	 * status.json as site:serve last wrote it, regardless of whether the service still runs.
 	 *
-	 * @return array{state: string, error: ?string, port: ?int, since: ?string}
+	 * @return array{state: string, error: ?string, port: ?int, since: ?string, stale: bool}
 	 */
 	public function savedStatus(): array
 	{
@@ -334,14 +335,16 @@ class SiteProcess
 			'error' => isset($status['error']) ? (string) $status['error'] : null,
 			'port' => isset($status['port']) ? (int) $status['port'] : null,
 			'since' => $status['since'] ?? null,
+			'stale' => ($status['state'] ?? null) === 'failed' && !empty($status['stale']),
 		];
 	}
 
 	/**
 	 * Records a new state, and rewrites the page nginx shows while the app is down to match.
-	 * A port that isn't given is kept from before.
+	 * A port that isn't given is kept from before. $stale: the build failed, but the previous one is
+	 * still serving requests (Laravel for Go's air), so nginx won't show the down page.
 	 */
-	public function writeStatus(string $state, ?string $error = null, ?int $port = null): void
+	public function writeStatus(string $state, ?string $error = null, ?int $port = null, bool $stale = false): void
 	{
 		$previous = $this->savedStatus();
 		$status = [
@@ -350,6 +353,7 @@ class SiteProcess
 			'port' => $port ?? $previous['port'],
 			// The same state reported again (e.g. a second error) keeps its start time
 			'since' => $previous['state'] === $state && $previous['since'] ? $previous['since'] : date(DATE_ATOM),
+			'stale' => $state === 'failed' && $stale,
 		];
 
 		File::ensureDirectoryExists($this->runPath());
@@ -383,7 +387,9 @@ class SiteProcess
 
 		[$headline, $explanation] = match ($state) {
 			'building' => ['building', 'The app server is starting or rebuilding; this page reloads every 3 seconds until it answers.'],
-			'failed' => ['the build failed', 'The app server is down until the error below is fixed. Saving a fix rebuilds it automatically.'],
+			'failed' => !empty($status['stale'])
+				? ['the build failed', 'The previous build is still serving requests until the error below is fixed. Saving a fix rebuilds it automatically.']
+				: ['the build failed', 'The app server is down until the error below is fixed. Saving a fix rebuilds it automatically.'],
 			'running' => ['not answering', 'The app server reported that it started, but it isn\'t answering. Check its log.'],
 			default => ['stopped', "The app server isn't running. Start it with `winux site:start {$this->name}`."],
 		};
@@ -397,6 +403,11 @@ class SiteProcess
 		}
 		if ($directory === null || is_file("$directory/Cargo.toml")) {
 			$commands['cargo check'] = 'compile without running' . ($directory ? " (in $directory)" : '');
+		}
+		// Compiling won't find what made a Go app panic
+		$panicked = $state === 'failed' && preg_match('/^(panic|fatal error): /', (string) $status['error']);
+		if ($directory !== null && is_file("$directory/go.mod") && !$panicked) {
+			$commands['go build ./...'] = "compile without running (in $directory)";
 		}
 		$width = max(array_map('strlen', array_keys($commands)));
 		$commandLines = collect($commands)->map(fn ($what, $command) => str_pad($command, $width + 2) . "# $what")->implode("\n");
