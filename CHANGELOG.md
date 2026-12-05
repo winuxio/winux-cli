@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/winuxio/winux-cli/compare/v0.5.0...v0.5.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* try `laravel new` again when a download fails on the network ([#43](https://github.com/winuxio/winux-cli/issues/43)) ([e12e35a](https://github.com/winuxio/winux-cli/commit/e12e35a08ca3e90afbca8fb8f9775a82d3672e5c))
+
 ## [0.5.0](https://github.com/winuxio/winux-cli/compare/v0.4.0...v0.5.0) (2026-12-05)
 
 
