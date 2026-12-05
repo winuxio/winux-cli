@@ -1,11 +1,9 @@
-# Go build output
-/bin
-/tmp
-
-# Node and Vite
+/app
 /node_modules
+/.vite
 /public/build
 /public/hot
-
-# Local environment
+/bootstrap/ssr
 .env
+/storage/framework/air
+/storage/framework/air-queue
