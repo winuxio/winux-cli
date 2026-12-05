@@ -27,6 +27,8 @@ class Doctor extends Command
 {
 	protected ?bool $rustRequired = null;
 
+	protected ?bool $goRequired = null;
+
 	protected $signature = 'doctor
 		{--fix : Fix the problems winux can fix itself}
 		{--upgrade : Apply the setup changes of a new version (self-update runs this)}';
@@ -197,6 +199,82 @@ class Doctor extends Command
 		}
 
 		$this->rustChecks();
+		$this->goChecks();
+	}
+
+	/**
+	 * What Laravel for Go apps need. Until you have one, they're shown for information only: a machine
+	 * without Go isn't broken. What the Rust checks above already cover (Composer's installer, linger)
+	 * is only repeated here when Go is what makes them matter.
+	 */
+	protected function goChecks(): void
+	{
+		$required = $this->goRequired();
+		$repeat = $required && !$this->rustRequired();
+		$problems = Toolchain::goProblems();
+		$force = !$this->input->isInteractive();
+
+		$this->check('Laravel for Go', empty($problems), $required ? (empty($problems) ? 'ready' : 'missing pieces below') : 'only needed for Go apps', '', null, !$required);
+
+		$go = Toolchain::goVersion();
+		$this->check(
+			'  Go ' . Toolchain::MIN_GO . '+',
+			Toolchain::hasGo(),
+			$go ? $go . ' (' . Toolchain::go() . ')' . $this->notOnPath(dirname((string) Toolchain::go()), 'go') : 'not installed',
+			'Run `winux doctor --fix` to install it in ' . Toolchain::goRoot() . ', or see ' . Toolchain::GO_DOWNLOAD_URL . '.',
+			fn () => Toolchain::installGo($force),
+			!$required
+		);
+
+		$cli = Toolchain::laravelCli();
+		$this->check(
+			'  Laravel CLI ' . Toolchain::MIN_LARAVEL_CLI_GO . '+',
+			Toolchain::laravelCliSupportsGo(),
+			match (true) {
+				$cli === null => 'not installed',
+				Toolchain::laravelCliSupportsGo() => Toolchain::laravelCliVersion() . " ($cli)",
+				default => Toolchain::laravelCliVersion() . " ($cli) can't create Go apps",
+			},
+			'Run `winux doctor --fix`, or `curl -fsSL ' . Toolchain::LARAVEL_CLI_URL . ' | sh` (it replaces an older CLI).',
+			fn () => Toolchain::installLaravelCli($force, Toolchain::MIN_LARAVEL_CLI_GO),
+			!$required
+		);
+
+		if ($repeat && ($legacy = Toolchain::legacyLaravelInstaller())) {
+			$this->check(
+				'  `laravel` is the Laravel CLI',
+				false,
+				"$legacy is Composer's laravel/installer" . ($cli ? ' and comes first on your PATH' : ''),
+				'Run `composer global remove laravel/installer`.'
+			);
+		}
+
+		$node = Toolchain::nodeBinDir();
+		$this->check(
+			'  Node.js',
+			$node !== null,
+			$node ? Toolchain::nodeVersion() . " ($node)" : 'not installed',
+			'Run `winux doctor --fix` to install it with fnm.',
+			fn () => Toolchain::installNode($force),
+			!$required
+		);
+
+		if ($repeat) {
+			$this->check(
+				'  App servers run without a login',
+				Platform::lingerEnabled(),
+				Platform::lingerEnabled() ? 'linger on' : 'linger off',
+				'Run `sudo loginctl enable-linger ' . (ServiceUser::resolve()['name'] ?? '$USER') . '`.',
+				fn () => Platform::enableLinger()
+			);
+		}
+	}
+
+	/** Whether the Laravel for Go checks count as failures */
+	protected function goRequired(): bool
+	{
+		return $this->goRequired ??= collect(Site::all())
+			->contains(fn (Site $site) => ($path = $site->projectPath()) && Toolchain::isGoApp($path));
 	}
 
 	/**

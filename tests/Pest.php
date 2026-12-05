@@ -31,6 +31,7 @@ function winuxSandbox(array $phpVersions = ['8.3', '8.4']): string
 		'winux.php.bin' => "$root/usr/bin",
 		'winux.nginx.pid' => "$root/run/nginx.pid",
 		'winux.nginx.default_root' => "$root/var/www/html",
+		'winux.go.system_bin' => "$root/usr/local/go/bin",
 	]);
 
 	test()->sandboxRoot = $root;

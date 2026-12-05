@@ -2,15 +2,16 @@
 
 namespace App\Classes;
 
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
 
 use function Laravel\Prompts\{confirm, error, info, note, warning};
 
 /**
- * What Laravel for Rust needs outside of the project: Rust (via rustup), the Laravel CLI (the Rust
- * one, not Composer's laravel/installer) and Node. None of them live in /usr/bin, and services and
- * non-interactive shells don't load the rc files that put them on PATH, so pathDirs() hands their
- * directories to whatever winux runs.
+ * What Laravel for Rust and Laravel for Go need outside of the project: Rust (via rustup) or Go (in
+ * ~/.local/go), the Laravel CLI (the Rust one, not Composer's laravel/installer) and Node. None of
+ * them live in /usr/bin, and services and non-interactive shells don't load the rc files that put
+ * them on PATH, so pathDirs() hands their directories to whatever winux runs.
  */
 class Toolchain
 {
@@ -21,6 +22,17 @@ class Toolchain
 	public const LARAVEL_CLI_URL = 'https://laravel.com/install.sh';
 
 	public const FNM_URL = 'https://fnm.vercel.app/install';
+
+	public const MIN_GO = '1.27';
+
+	/** Where Go's archives are, by filename */
+	public const GO_DOWNLOAD_URL = 'https://go.dev/dl/';
+
+	/** Go's releases, newest first, with each archive's sha256 */
+	public const GO_VERSIONS_URL = 'https://go.dev/dl/?mode=json';
+
+	/** The first Laravel CLI with `laravel new --go` */
+	public const MIN_LARAVEL_CLI_GO = '0.5.0';
 
 	/** What rustc needs to build crates like openssl-sys */
 	public const BUILD_PACKAGES = ['build-essential', 'pkg-config', 'libssl-dev'];
@@ -60,6 +72,29 @@ class Toolchain
 	public static function fnmDir(): string
 	{
 		return static::home() . '/.local/share/fnm';
+	}
+
+	/** Where winux installs Go (its GOROOT) */
+	public static function goRoot(): string
+	{
+		return static::home() . '/.local/go';
+	}
+
+	public static function goBin(): string
+	{
+		return static::goRoot() . '/bin';
+	}
+
+	/** Where a system-wide Go lives (/usr/local/go/bin) */
+	public static function systemGoBin(): string
+	{
+		return config('winux.go.system_bin', '/usr/local/go/bin');
+	}
+
+	/** Where `go install` puts binaries (GOPATH/bin) */
+	public static function goPathBin(): string
+	{
+		return static::home() . '/go/bin';
 	}
 
 	#region Rust
@@ -104,6 +139,45 @@ class Toolchain
 	}
 	#endregion
 
+	#region Go
+	/** The go binary: winux's ~/.local/go wins, then a system-wide /usr/local/go, then PATH */
+	public static function go(): ?string
+	{
+		return static::remember('go', fn () => static::find('go', [static::goBin(), static::systemGoBin()]));
+	}
+
+	/** The Go version, e.g. '1.27.4' */
+	public static function goVersion(): ?string
+	{
+		return static::remember('goVersion', function () {
+			$go = static::go();
+
+			return $go ? static::parseGoVersion(Process::timeout(15)->run([$go, 'version'])->output()) : null;
+		});
+	}
+
+	/** 'go version go1.27.4 linux/amd64' => '1.27.4' ('go1.27rc1' => '1.27') */
+	public static function parseGoVersion(string $output): ?string
+	{
+		return preg_match('/^go version go(\d+\.\d+(?:\.\d+)?)/m', trim($output), $matches) ? $matches[1] : null;
+	}
+
+	public static function hasGo(): bool
+	{
+		$version = static::goVersion();
+
+		return $version !== null && static::isAtLeast($version, static::MIN_GO);
+	}
+
+	/** Whether $path is a Laravel for Go app: its go.mod requires a go.laravel.com module */
+	public static function isGoApp(string $path): bool
+	{
+		$mod = "$path/go.mod";
+
+		return is_file($mod) && (bool) preg_match('#^\s*(?:require\s+)?go\.laravel\.com(?:/\S*)?\s+v\d#m', (string) file_get_contents($mod));
+	}
+	#endregion
+
 	#region Laravel CLI
 	/** The Rust-era Laravel CLI (prints "Laravel CLI"), wherever it is: on PATH or in ~/.laravel/bin */
 	public static function laravelCli(): ?string
@@ -124,6 +198,14 @@ class Toolchain
 		$cli = static::laravelCli();
 
 		return $cli && preg_match('/Laravel CLI v?(\S+)/', static::versionOf($cli), $matches) ? $matches[1] : null;
+	}
+
+	/** Whether the Laravel CLI can create Go apps (`laravel new --go`) */
+	public static function laravelCliSupportsGo(): bool
+	{
+		$version = static::laravelCliVersion();
+
+		return $version !== null && static::isAtLeast($version, static::MIN_LARAVEL_CLI_GO);
 	}
 
 	/**
@@ -215,7 +297,7 @@ class Toolchain
 	#endregion
 
 	/**
-	 * The directories to put first on PATH for services and processes that build or run Rust apps.
+	 * The directories to put first on PATH for services and processes that build or run Rust or Go apps.
 	 *
 	 * @return string[]
 	 */
@@ -223,7 +305,11 @@ class Toolchain
 	{
 		$laravel = static::laravelCli();
 
-		return collect([static::cargoBin(), $laravel ? dirname($laravel) : static::laravelBin(), static::nodeBinDir()])
+		// A go found elsewhere on PATH is on it already (and /usr/bin mustn't jump ahead of the rest)
+		$go = static::go();
+		$goDir = $go !== null && dirname($go) === static::systemGoBin() ? static::systemGoBin() : static::goBin();
+
+		return collect([static::cargoBin(), $goDir, static::goPathBin(), $laravel ? dirname($laravel) : static::laravelBin(), static::nodeBinDir()])
 			->filter(fn ($dir) => $dir !== null && is_dir($dir))
 			->unique()
 			->values()
@@ -263,6 +349,42 @@ class Toolchain
 
 		if (static::nodeBinDir() === null) {
 			$problems[] = 'Node.js and npm aren\'t installed.';
+		}
+
+		return $problems;
+	}
+
+	/**
+	 * What's missing before you can create a Go app, for people to read. Empty when ready.
+	 *
+	 * @return string[]
+	 */
+	public static function goProblems(): array
+	{
+		$problems = [];
+		$fix = ' (run `winux doctor --fix`)';
+
+		$version = static::goVersion();
+		if ($version === null) {
+			$problems[] = 'Go ' . static::MIN_GO . " or newer isn't installed$fix.";
+		} elseif (!static::hasGo()) {
+			$problems[] = "Go $version is too old: Laravel for Go needs " . static::MIN_GO . " or newer$fix.";
+		}
+
+		$legacy = static::legacyLaravelInstaller();
+		if (static::laravelCli() === null) {
+			$problems[] = 'The Laravel CLI isn\'t installed' . ($legacy ? " (`$legacy` is Composer's laravel/installer, which can't create Go apps)" : '') . "$fix.";
+		} else {
+			if (!static::laravelCliSupportsGo()) {
+				$problems[] = 'Laravel CLI ' . static::laravelCliVersion() . " can't create Go apps: Laravel for Go needs " . static::MIN_LARAVEL_CLI_GO . " or newer$fix.";
+			}
+			if ($legacy) {
+				$problems[] = "`laravel` in your shell runs Composer's laravel/installer ($legacy), which can't create Go apps. Remove it with `composer global remove laravel/installer`.";
+			}
+		}
+
+		if (static::nodeBinDir() === null) {
+			$problems[] = "Node.js and npm aren't installed$fix.";
 		}
 
 		return $problems;
@@ -323,18 +445,26 @@ class Toolchain
 
 	/**
 	 * Runs the Laravel CLI's installer, which puts it in ~/.laravel/bin and adds that to your shell's PATH.
+	 * The CLI can't update itself: running the installer again replaces an older one.
 	 *
 	 * @param bool $force Don't ask first (the caller already has your go-ahead)
+	 * @param string|null $minimum The oldest version that will do (MIN_LARAVEL_CLI_GO for Go apps)
 	 */
-	public static function installLaravelCli(bool $force = false): bool
+	public static function installLaravelCli(bool $force = false, ?string $minimum = null): bool
 	{
-		if (static::laravelCli() !== null) {
+		$isEnough = fn () => static::laravelCli() !== null
+			&& ($minimum === null || static::isAtLeast(static::laravelCliVersion() ?? '0', $minimum));
+		if ($isEnough()) {
 			static::warnAboutLegacyInstaller();
 			return true;
 		}
 
+		$current = static::laravelCli() !== null ? static::laravelCliVersion() ?? 'unknown version' : null;
 		$command = ['sh', '-c', 'curl -fsSL ' . static::LARAVEL_CLI_URL . ' | sh'];
-		if (!static::approve('Run the Laravel CLI installer from ' . static::host(static::LARAVEL_CLI_URL) . '?', [static::display($command)], $force)) {
+		$question = $current !== null
+			? "Update the Laravel CLI ($current) to $minimum or newer with its installer from " . static::host(static::LARAVEL_CLI_URL) . '?'
+			: 'Run the Laravel CLI installer from ' . static::host(static::LARAVEL_CLI_URL) . '?';
+		if (!static::approve($question, [static::display($command)], $force)) {
 			return false;
 		}
 
@@ -345,6 +475,11 @@ class Toolchain
 		static::flush();
 		if (static::laravelCli() === null) {
 			error('The Laravel CLI installer finished, but ' . static::laravelBin() . '/laravel doesn\'t run.');
+			return false;
+		}
+
+		if (!$isEnough()) {
+			error('The Laravel CLI installer finished, but ' . static::laravelCli() . ' is still ' . (static::laravelCliVersion() ?? 'an unknown version') . " and $minimum or newer is needed. If that isn't " . static::laravelBin() . '/laravel, remove it.');
 			return false;
 		}
 
@@ -400,6 +535,129 @@ class Toolchain
 		info('Node ' . static::nodeVersion() . ' is ready.');
 		note("To use it in your shell, add this to ~/.bashrc (or your shell's rc file):\n  export PATH=\"$fnmDir:\$PATH\"\n  eval \"\$(fnm env --use-on-cd)\"");
 		return true;
+	}
+
+	/**
+	 * Installs the newest stable Go from go.dev in ~/.local/go (no sudo): downloads the archive for this
+	 * machine, checks its sha256 against go.dev's list, and unpacks it in place of any older ~/.local/go.
+	 *
+	 * @param bool $force Don't ask first (the caller already has your go-ahead)
+	 */
+	public static function installGo(bool $force = false): bool
+	{
+		if (static::hasGo()) {
+			return true;
+		}
+
+		$machine = trim(Process::run(['uname', '-m'])->output());
+		$arch = match ($machine) {
+			'x86_64', 'amd64' => 'amd64',
+			'aarch64', 'arm64' => 'arm64',
+			default => null,
+		};
+		if ($arch === null) {
+			error("winux can't install Go on this machine ($machine). Install Go " . static::MIN_GO . ' or newer from ' . static::GO_DOWNLOAD_URL . ' yourself.');
+			return false;
+		}
+
+		// curl fetches go.dev's list of releases, so it comes before the plan
+		if (!Platform::commandExists('curl')
+			&& (!static::approve('Install curl to download Go?', ['sudo apt-get install curl'], $force) || !static::ensurePackages(['curl']))) {
+			return false;
+		}
+
+		$archive = static::goArchive($arch);
+		if ($archive === null) {
+			return false;
+		}
+
+		$url = static::GO_DOWNLOAD_URL . $archive['filename'];
+		$root = static::goRoot();
+		$plan = [
+			"curl -fsSL -o {$archive['filename']} $url",
+			"(sha256 must be {$archive['sha256']})",
+			...(file_exists($root) ? ["rm -rf $root"] : []),
+			'tar -C ' . dirname($root) . " -xzf {$archive['filename']}",
+		];
+		if (!static::approve("Install Go {$archive['version']} from go.dev in ~/.local/go?", $plan, $force)) {
+			return false;
+		}
+
+		$temp = tempnam(sys_get_temp_dir(), 'winux-go-');
+		try {
+			if (!static::run(['curl', '-fsSL', '--proto', '=https', '-o', $temp, $url], 'Go')) {
+				return false;
+			}
+
+			$sha = (string) hash_file('sha256', $temp);
+			if (!hash_equals(strtolower($archive['sha256']), $sha)) {
+				error("The Go download's sha256 is $sha, but go.dev lists {$archive['sha256']}. Nothing was installed.");
+				return false;
+			}
+
+			if (is_dir($root) && !File::deleteDirectory($root)) {
+				error("Couldn't remove the old Go in $root.");
+				return false;
+			}
+			File::ensureDirectoryExists(dirname($root));
+
+			if (!static::run(['tar', '-C', dirname($root), '-xzf', $temp], 'Go')) {
+				return false;
+			}
+		} finally {
+			@unlink($temp);
+		}
+
+		static::flush();
+		if (!static::hasGo()) {
+			error("Go was unpacked in $root, but `" . (static::go() ?? static::goBin() . '/go') . ' version` doesn\'t report ' . static::MIN_GO . ' or newer.');
+			return false;
+		}
+
+		info('Go ' . static::goVersion() . ' is ready.');
+		note("To use it in your shell, add this to ~/.bashrc (or your shell's rc file):\n  export PATH=\"\$HOME/.local/go/bin:\$HOME/go/bin:\$PATH\"");
+		return true;
+	}
+
+	/**
+	 * The newest stable Go's Linux archive for $arch ('amd64', 'arm64'), from go.dev's list of releases.
+	 *
+	 * @return array{version: string, filename: string, sha256: string}|null
+	 */
+	protected static function goArchive(string $arch): ?array
+	{
+		$process = Process::timeout(30)->run(['curl', '-fsSL', '--proto', '=https', static::GO_VERSIONS_URL]);
+		$releases = $process->successful() ? json_decode($process->output(), true) : null;
+		if (!is_array($releases)) {
+			error("Couldn't get the list of Go releases from " . static::GO_VERSIONS_URL . '.');
+			return null;
+		}
+
+		foreach ($releases as $release) {
+			if (!is_array($release) || ($release['stable'] ?? false) !== true) {
+				continue;
+			}
+
+			foreach ($release['files'] ?? [] as $file) {
+				$matches = ($file['os'] ?? null) === 'linux' && ($file['arch'] ?? null) === $arch && ($file['kind'] ?? null) === 'archive'
+					&& preg_match('/^go[\w.-]+\.tar\.gz$/', (string) ($file['filename'] ?? ''))
+					&& preg_match('/^[0-9a-f]{64}$/i', (string) ($file['sha256'] ?? ''));
+				if (!$matches) {
+					continue;
+				}
+
+				$version = static::parseGoVersion('go version ' . ($release['version'] ?? '')) ?? '0';
+				if (!static::isAtLeast($version, static::MIN_GO)) {
+					error("The newest Go on go.dev is $version, but Laravel for Go needs " . static::MIN_GO . ' or newer.');
+					return null;
+				}
+
+				return ['version' => $version, 'filename' => $file['filename'], 'sha256' => $file['sha256']];
+			}
+		}
+
+		error("go.dev doesn't list a stable Go for linux-$arch.");
+		return null;
 	}
 
 	protected static function approve(string $question, array $plan, bool $force): bool
