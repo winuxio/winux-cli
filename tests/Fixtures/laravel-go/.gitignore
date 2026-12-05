@@ -1,0 +1,11 @@
+# Go build output
+/bin
+/tmp
+
+# Node and Vite
+/node_modules
+/public/build
+/public/hot
+
+# Local environment
+.env
