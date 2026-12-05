@@ -22,6 +22,11 @@ return [
 		'sudoers' => '/etc/sudoers.d/winux',
 	],
 
+	'go' => [
+		// Where the official tarball puts Go when it's installed system-wide (winux installs it in ~/.local/go)
+		'system_bin' => '/usr/local/go/bin',
+	],
+
 	'nginx' => [
 		'config' => '/etc/nginx/nginx.conf',
 		'domain' => 'local.winux.io',
