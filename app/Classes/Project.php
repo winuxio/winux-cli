@@ -29,7 +29,7 @@ class Project
 	public string $path;
 	public Frameworks $framework = Frameworks::Laravel;
 
-	/** Laravel for Rust: 'postgres' or 'sqlite', and the cache (and session) store: 'database', 'redis' or 'valkey' */
+	/** Laravel for Rust and Go: 'postgres' or 'sqlite', and the cache (and session) store: 'database', 'redis' or 'valkey' */
 	public string $database = 'postgres';
 	public string $cache = 'database';
 	public Site $site;
@@ -118,10 +118,11 @@ class Project
 		}
 
 		$project->site = Site::create($project->getDomain(), $project->path);
-		if (LaravelRust::isApp($project->path)) {
-			$project->framework = Frameworks::LaravelRust;
+		if ($framework = Frameworks::detect($project->path)) {
+			$project->framework = $framework;
 			$env = static::readEnv($project->path . '/.env') ?: static::readEnv($project->path . '/.env.example');
-			$project->database = ($env['DB_CONNECTION'] ?? null) === 'sqlite' ? 'sqlite' : 'postgres';
+			$sqlite = ($env['DB_CONNECTION'] ?? null) === 'sqlite' || str_starts_with((string) ($env['DATABASE_URL'] ?? ''), 'sqlite:');
+			$project->database = $sqlite ? 'sqlite' : 'postgres';
 			$project->cache = ($env['CACHE_STORE'] ?? null) === 'redis' ? CacheServer::chosen() : 'database';
 		}
 
@@ -343,8 +344,9 @@ class Project
 	 */
 	public function envDatabase(): ?array
 	{
-		// Laravel for Rust: DB_CONNECTION=postgres with a DATABASE_URL
-		if ($this->envValue('DB_CONNECTION') === 'postgres' && ($url = parse_url((string) $this->envValue('DATABASE_URL'))) && ($database = ltrim($url['path'] ?? '', '/'))) {
+		// Laravel for Rust (DB_CONNECTION=postgres) and Go (just the URL's scheme): a DATABASE_URL
+		$compiled = !$this->framework->usesPhp() || $this->envValue('DB_CONNECTION') === 'postgres';
+		if ($compiled && preg_match('#^postgres(ql)?://#', (string) $this->envValue('DATABASE_URL')) && ($url = parse_url((string) $this->envValue('DATABASE_URL'))) && ($database = ltrim($url['path'] ?? '', '/'))) {
 			return [
 				'host' => $url['host'] ?? '127.0.0.1',
 				'port' => (int) ($url['port'] ?? 5432),
@@ -442,8 +444,8 @@ class Project
 
 	public function initEnv(): bool
 	{
-		if ($this->framework === Frameworks::LaravelRust) {
-			return $this->configureLaravelRust();
+		if (!$this->framework->usesPhp()) {
+			return $this->configureCompiledApp();
 		}
 
 		return $this->updateEnv($this->envValues());
@@ -451,12 +453,14 @@ class Project
 
 	public function usesSqlite(): bool
 	{
-		return $this->framework === Frameworks::LaravelRust && $this->database === 'sqlite';
+		return !$this->framework->usesPhp() && $this->database === 'sqlite';
 	}
 
-	protected function configureLaravelRust(): bool
+	protected function configureCompiledApp(): bool
 	{
+		$app = $this->framework->app();
 		$options = [
+			'pathDirs' => Toolchain::pathDirs(),
 			'url' => "https://{$this->getDomain()}",
 			'port' => $this->port(),
 			'database' => $this->database,
@@ -466,15 +470,15 @@ class Project
 			// An imported app whose DATABASE_URL already connects keeps it
 			$options['databaseUrl'] = $this->keepEnvDatabase
 				? (string) $this->envValue('DATABASE_URL')
-				: LaravelRust::postgresUrl($this->dbUser, $this->dbPassword, $this->dbName, $this->postgres()->getPort());
+				: $app::postgresUrl($this->dbUser, $this->dbPassword, $this->dbName, $this->postgres()->getPort());
 		}
 
-		if (!LaravelRust::configure($this->path, $options)) {
+		if (!$app::configure($this->path, $options)) {
 			return false;
 		}
 
 		// Only a convenience for agents, so a guide that can't be written doesn't fail the project
-		LaravelRust::addAgentGuide($this->path, $this->site->name(), $this->getDomain());
+		$app::addAgentGuide($this->path, $this->site->name(), $this->getDomain());
 		return true;
 	}
 
@@ -516,7 +520,7 @@ class Project
 		return true;
 	}
 
-	/** Run a Laravel for Rust console command with the Laravel CLI */
+	/** Run a Laravel for Rust or Go console command with the Laravel CLI */
 	protected function runLaravel(array $arguments, string $success): bool
 	{
 		$process = Process::path($this->path)->env(['PATH' => Toolchain::path()])->forever()->run([Toolchain::laravelCli() ?? 'laravel', ...$arguments]);
@@ -531,7 +535,7 @@ class Project
 
 	public function migrate(): bool
 	{
-		return LaravelRust::migrate($this->path, Toolchain::pathDirs());
+		return $this->framework->app()::migrate($this->path, Toolchain::pathDirs());
 	}
 
 	/**
@@ -539,8 +543,8 @@ class Project
 	 */
 	public function configureEnv(): bool
 	{
-		if ($this->framework === Frameworks::LaravelRust) {
-			return $this->configureLaravelRust();
+		if (!$this->framework->usesPhp()) {
+			return $this->configureCompiledApp();
 		}
 
 		$values = $this->envValues();
@@ -746,7 +750,7 @@ class Project
 	 */
 	public function installDependencies(): bool
 	{
-		if ($this->framework === Frameworks::LaravelRust) {
+		if (!$this->framework->usesPhp()) {
 			return $this->installNodeDependencies();
 		}
 
@@ -780,7 +784,7 @@ class Project
 	 */
 	public function ensureAppKey(): bool
 	{
-		if ($this->framework === Frameworks::LaravelRust) {
+		if (!$this->framework->usesPhp()) {
 			return ($this->envValue('APP_KEY') ?? '') !== '' || $this->runLaravel(['key:generate', '--no-interaction'], 'Generated APP_KEY.');
 		}
 
@@ -979,7 +983,7 @@ class Project
 	{
 		return match ($this->framework) {
 			Frameworks::Laravel => $this->installLaravel(),
-			Frameworks::LaravelRust => LaravelRust::create($this->name, dirname($this->path), Toolchain::pathDirs()),
+			default => $this->framework->app()::create($this->name, dirname($this->path), Toolchain::pathDirs()),
 		};
 	}
 

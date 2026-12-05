@@ -121,7 +121,7 @@ it('only takes Laravel for Rust options with --rust', function (array $options, 
 		->and(Artisan::output())->toContain($message)
 		->and(is_dir("{$this->root}/work/shop"))->toBeFalse();
 })->with([
-	'database without --rust' => [['--database' => 'sqlite'], '--database and --cache are for Laravel for Rust apps'],
+	'database without --rust' => [['--database' => 'sqlite'], '--database and --cache are for Laravel for Rust and Go apps'],
 	'unknown database' => [['--rust' => true, '--database' => 'mysql'], "--database must be postgres, sqlite, not 'mysql'"],
 	'unknown cache' => [['--rust' => true, '--cache' => 'memcached'], "--cache must be database, redis, valkey, not 'memcached'"],
 	'packages' => [['--rust' => true, '--package' => ['filament']], 'The packages are for Laravel (PHP) projects'],

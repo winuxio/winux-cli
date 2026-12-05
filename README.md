@@ -209,6 +209,23 @@ winux project:import shop                                           # an existin
 
 It needs Rust 1.99+, the [Laravel CLI](https://laravel.com/rust/docs/installation) (not Composer's older `laravel/installer`) and Node.js. `project:create --rust` offers to install whichever is missing, showing each installer's URL first, and `winux doctor` checks them once you have a Rust project.
 
+### Laravel for Go
+
+```bash
+winux project:create shop --go                                      # asks for the database and cache
+winux project:create shop --go --database=sqlite --cache=redis      # or say up front
+winux project:import shop                                           # an existing Laravel for Go checkout is recognized by its go.mod
+```
+
+A [Laravel for Go](https://laravel.com/go/docs) app (beta) is set up the same way as a Laravel for Rust app: its own port and forwarding site, `laravel dev` as a background service, PostgreSQL or SQLite, and a database, Redis or Valkey cache that sessions follow. The differences:
+
+- **SQLite:** winux switches `bootstrap/app.go` to the `go.laravel.com/db/sqlite` driver and runs `go mod tidy`. The database is `storage/database.sqlite`.
+- **HTTPS:** winux adds `m.Proxies = []string{"127.0.0.1/32"}` to the middleware in `bootstrap/app.go`.
+- **Failed builds:** when a rebuild fails, Go's dev server keeps the previous build running, so the site still loads. `winux site:status shop` reports the build as failed with the compiler error, and says the previous build is still being served. A panic at startup takes the site down and shows the panic on the site's error page.
+- **Agents:** new apps ship their own `AGENTS.md` and skills; winux adds the same **Local development (winux)** section, pointing at `go build ./...` and `winux site:status shop --wait`.
+
+It needs Go 1.27+, the Laravel CLI 0.5+ (older versions have no `--go`; reinstall with `curl -fsSL https://laravel.com/install.sh | sh`) and Node.js. `project:create --go` offers to install what's missing (Go goes in `~/.local/go`, from go.dev, checked against its published sha256), and `winux doctor` has a **Laravel for Go** group.
+
 ## Sites
 
 The `site:*` commands work on any site, including ones created by older versions of winux or edited by hand. Only the lines winux owns (`server_name` and the php-fpm socket) are changed. Each edit is backed up to `~/.winux/backups/`, validated with `nginx -t`, and rolled back if validation fails. Run inside a project directory, they act on that project's site; otherwise pass `--site=<name>`.
@@ -233,7 +250,7 @@ Before `site:php` switches versions, it runs the project's `vendor/composer/plat
 
 ### App servers
 
-Some sites aren't served by PHP-FPM: a Laravel for Rust app is its own long-running HTTP server. For those, the site forwards requests to the app on a local port (8100-8999), and winux runs the app's dev command (`laravel dev`) in the background as a systemd user service, `winux-site-<name>`. It rebuilds on save, as it would in a terminal.
+Some sites aren't served by PHP-FPM: a Laravel for Rust or Go app is its own long-running HTTP server. For those, the site forwards requests to the app on a local port (8100-8999), and winux runs the app's dev command (`laravel dev`) in the background as a systemd user service, `winux-site-<name>`. It rebuilds on save, as it would in a terminal.
 
 ```bash
 winux site:start my-app                  # start it now and whenever your services start

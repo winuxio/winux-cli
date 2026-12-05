@@ -48,8 +48,8 @@ class ImportProject extends Command
 			return self::FAILURE;
 		}
 
-		$rust = $project->framework === Frameworks::LaravelRust;
-		$stack = $rust ? $project->framework->label() . ($project->usesSqlite() ? ', SQLite' : ", Postgres {$project->postgresVersion}") : "PHP {$project->phpVersion}, Postgres {$project->postgresVersion}";
+		$compiled = !$project->framework->usesPhp();
+		$stack = $compiled ? $project->framework->label() . ($project->usesSqlite() ? ', SQLite' : ", Postgres {$project->postgresVersion}") : "PHP {$project->phpVersion}, Postgres {$project->postgresVersion}";
 		info("Importing project '{$project->name}' at '{$project->path}' ($stack)");
 
 		if (!$project->setupNginx()) {
@@ -87,7 +87,7 @@ class ImportProject extends Command
 		$migrated = $this->offerMigrations($project, $this->option('migrate') ? true : null);
 
 		$serving = true;
-		if ($rust) {
+		if ($compiled) {
 			info('Starting the app server in the background (the first build can take a few minutes)...');
 			$serving = $project->startApp() && $this->call('site:status', ['name' => $project->site->name(), '--wait' => true, '--timeout' => 900]) === 0;
 		}

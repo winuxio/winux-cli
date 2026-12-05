@@ -210,7 +210,7 @@ class Toolchain
 
 	/**
 	 * Composer's laravel/installer when it's what `laravel` runs in your shell (first on PATH), or when
-	 * it's the only `laravel` there is. It can't create Rust apps.
+	 * it's the only `laravel` there is. It can't create Rust or Go apps.
 	 */
 	public static function legacyLaravelInstaller(): ?string
 	{
@@ -344,7 +344,7 @@ class Toolchain
 
 		if (static::laravelCli() === null) {
 			$legacy = static::legacyLaravelInstaller();
-			$problems[] = 'The Laravel CLI isn\'t installed' . ($legacy ? " (`$legacy` is Composer's laravel/installer, which can't create Rust apps)" : '') . '.';
+			$problems[] = 'The Laravel CLI isn\'t installed' . ($legacy ? " (`$legacy` is Composer's laravel/installer, which can't create Rust or Go apps)" : '') . '.';
 		}
 
 		if (static::nodeBinDir() === null) {
@@ -700,7 +700,7 @@ class Toolchain
 	protected static function warnAboutLegacyInstaller(): void
 	{
 		if ($legacy = static::legacyLaravelInstaller()) {
-			warning("`laravel` in your shell runs Composer's laravel/installer ($legacy), which can't create Rust apps. Remove it with `composer global remove laravel/installer`.");
+			warning("`laravel` in your shell runs Composer's laravel/installer ($legacy), which can't create Rust or Go apps. Remove it with `composer global remove laravel/installer`.");
 		}
 	}
 
