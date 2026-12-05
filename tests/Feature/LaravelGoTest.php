@@ -361,3 +361,48 @@ describe('migrate', function () {
 			->and(is_file("$path/storage/database.sqlite"))->toBeFalse();
 	});
 });
+
+describe('when a download fails on the network', function () {
+	$dropped = "go: go.laravel.com imports\n\tgolang.org/x/net/http2: golang.org/x/net@v0.62.0: read \"https://proxy.golang.org/golang.org/x/net/@v/v0.62.0.zip\": stream error: stream ID 105; INTERNAL_ERROR; received from peer";
+
+	beforeEach(fn () => config(['winux.apps.retry_delay' => 0]));
+
+	it('runs `laravel new` again, and creates the app once a try gets through', function () use ($dropped) {
+		$tries = 0;
+		Process::fake(function (PendingProcess $process) use (&$tries, $dropped) {
+			$command = (array) $process->command;
+			if (($command[1] ?? null) === 'new' && ++$tries === 1) {
+				File::ensureDirectoryExists("{$process->path}/{$command[2]}");  // a half-made app is cleared before the next try
+				return Process::result(errorOutput: $dropped, exitCode: 1);
+			}
+			if (($command[1] ?? null) === 'new') {
+				laravelGoApp("{$process->path}/{$command[2]}");
+			}
+			return Process::result();
+		});
+
+		$output = captureOutput(fn () => expect(LaravelGo::create('blog', $this->sites))->toBeTrue());
+
+		expect($tries)->toBe(2)
+			->and($output)->toContain('trying again (attempt 2 of 3)')
+			->and(is_file("{$this->sites}/blog/go.mod"))->toBeTrue();
+	});
+
+	it('gives up after three tries, saying it was the network', function () use ($dropped) {
+		fakeLaravelGoNew($dropped);
+
+		$output = captureOutput(fn () => expect(LaravelGo::create('blog', $this->sites))->toBeFalse());
+
+		Process::assertRanTimes(fn ($process) => (((array) $process->command)[1] ?? null) === 'new', 3);
+		expect($output)->toContain('A download kept failing on the network')
+			->and(glob("{$this->sites}/.winux-staging-*"))->toBe([]);
+	});
+
+	it("doesn't retry a failure another try won't fix", function () {
+		fakeLaravelGoNew("error: unexpected argument '--go' found");
+
+		captureOutput(fn () => LaravelGo::create('blog', $this->sites));
+
+		Process::assertRanTimes(fn ($process) => (((array) $process->command)[1] ?? null) === 'new', 1);
+	});
+});

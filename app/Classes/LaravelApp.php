@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Process;
 use function Laravel\Prompts\error;
 use function Laravel\Prompts\info;
 use function Laravel\Prompts\note;
+use function Laravel\Prompts\warning;
 
 /**
  * What Laravel for Rust and Laravel for Go apps (`laravel new <name> --rust|--go`) share: creating them
@@ -96,17 +97,33 @@ abstract class LaravelApp
 		}
 
 		try {
-			$process = Process::path($staging)->env(static::environment($pathDirs))->forever()->run(
-				[static::binary('laravel', $pathDirs), 'new', $name, static::newFlag()],
-				function ($type, $buffer) {
-					echo $buffer;
-				}
-			);
-
 			$app = "$staging/$name";
+			$attempts = max(1, (int) config('winux.apps.create_attempts', 3));
+			for ($attempt = 1; ; $attempt++) {
+				$process = Process::path($staging)->env(static::environment($pathDirs))->forever()->run(
+					[static::binary('laravel', $pathDirs), 'new', $name, static::newFlag()],
+					function ($type, $buffer) {
+						echo $buffer;
+					}
+				);
+
+				$output = $process->errorOutput() . "\n" . $process->output();
+				if (($process->successful() && is_dir($app)) || $attempt >= $attempts || !static::isNetworkFailure($output)) {
+					break;
+				}
+
+				// What was already downloaded stays in the shared cache, so the next try picks up from there
+				warning("A download failed on the network; trying again (attempt " . ($attempt + 1) . " of $attempts)...");
+				File::deleteDirectory($app);
+				usleep((int) (config('winux.apps.retry_delay', 3) * 1_000_000));
+			}
+
 			if ($process->failed() || !is_dir($app)) {
 				error("Failed to create the $label app.");
-				foreach (static::failureHints(trim($process->errorOutput() . "\n" . $process->output())) as $hint) {
+				if (static::isNetworkFailure($output)) {
+					note("A download kept failing on the network. Check your connection, then run the same command again: what was downloaded is kept.");
+				}
+				foreach (static::failureHints(trim($output)) as $hint) {
 					note($hint);
 				}
 				return false;
@@ -125,6 +142,15 @@ abstract class LaravelApp
 		} finally {
 			File::deleteDirectory($staging);
 		}
+	}
+
+	/**
+	 * Whether `laravel new` failed fetching something over the network (a dropped HTTP/2 stream from
+	 * proxy.golang.org, a reset connection, a timeout), rather than for a reason another try won't fix.
+	 */
+	public static function isNetworkFailure(string $output): bool
+	{
+		return (bool) preg_match('/stream error: stream ID \d+|INTERNAL_ERROR; received from peer|connection reset by peer|unexpected EOF|i\/o timeout|TLS handshake timeout|net\/http: request canceled|(read|dial) tcp[^\n]*: (timeout|connection refused)|\b(502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out)\b|spurious network error|failed to download from|E(CONNRESET|TIMEDOUT|AI_AGAIN)\b/i', $output);
 	}
 
 	/**

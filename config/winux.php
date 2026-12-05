@@ -45,6 +45,9 @@ return [
 		// that a just-saved edit is about to start (nodemon waits 300ms before restarting)
 		'poll' => 0.5,
 		'settle' => 2,
+		// `laravel new` tries again after a download that failed on the network (Go's module proxy, crates.io, npm)
+		'create_attempts' => 3,
+		'retry_delay' => 3,
 	],
 
 	'php' => [
