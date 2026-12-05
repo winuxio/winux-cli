@@ -1,10 +1,18 @@
 # Changelog
 
+## [0.5.1](https://github.com/winuxio/winux-cli/compare/v0.5.0...v0.5.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* try `laravel new` again when a download fails on the network ([#43](https://github.com/winuxio/winux-cli/issues/43)) ([e12e35a](https://github.com/winuxio/winux-cli/commit/e12e35a08ca3e90afbca8fb8f9775a82d3672e5c))
+
 ## [0.5.0](https://github.com/winuxio/winux-cli/compare/v0.4.0...v0.5.0) (2026-12-05)
 
 
 ### Features
 
+* create, import and delete Laravel for Go projects ([#41](https://github.com/winuxio/winux-cli/issues/41)) ([bb0d62c](https://github.com/winuxio/winux-cli/commit/bb0d62c0180109622c9db6367bd7a3b3ae3fc536))
 * follow Laravel for Go's dev server output ([#38](https://github.com/winuxio/winux-cli/issues/38)) ([bfb9cd0](https://github.com/winuxio/winux-cli/commit/bfb9cd0d105aa3acaea325ec22b0ce488ed4d84e))
 * Go toolchain checks and installs for Laravel for Go ([#40](https://github.com/winuxio/winux-cli/issues/40)) ([c7f6bfa](https://github.com/winuxio/winux-cli/commit/c7f6bfa2d71755c38c1cdc064f75b4f441e32e4a))
 * Laravel for Go app class ([#39](https://github.com/winuxio/winux-cli/issues/39)) ([f422c4d](https://github.com/winuxio/winux-cli/commit/f422c4d830d96e2fb166932bc710cfe974258552))
