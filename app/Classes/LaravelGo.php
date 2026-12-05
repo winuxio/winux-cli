@@ -28,9 +28,7 @@ class LaravelGo extends LaravelApp
 	/** Whether $path is a Go module that requires go.laravel.com */
 	public static function isApp(string $path): bool
 	{
-		$mod = "$path/go.mod";
-
-		return is_file($mod) && (bool) preg_match('/^\s*(require\s+)?go\.laravel\.com\s+v/m', (string) file_get_contents($mod));
+		return Toolchain::isGoApp($path);
 	}
 
 	/**

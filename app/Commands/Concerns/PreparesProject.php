@@ -62,7 +62,7 @@ trait PreparesProject
 	}
 
 	/**
-	 * @param array{database?: string, cache?: string} $rust A new Laravel for Rust app's choices
+	 * @param array{database?: string, cache?: string} $rust A new Laravel for Rust or Go app's choices
 	 */
 	protected function prepareProject(string $name, ?string $directory = null, ?Frameworks $framework = null, array $rust = []): ?Project
 	{

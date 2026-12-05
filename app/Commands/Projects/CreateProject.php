@@ -2,7 +2,7 @@
 
 namespace App\Commands\Projects;
 
-use App\Classes\LaravelRust;
+use App\Classes\LaravelApp;
 use App\Classes\Project;
 use App\Classes\Scaffold;
 use App\Classes\Toolchain;
@@ -29,8 +29,9 @@ class CreateProject extends Command
 	protected $signature = 'project:create
 		{projectName? : The new project: a name (created in the current directory), a path, or . for the current directory (asked for when left out)}
 		{--rust : Create a Laravel for Rust app}
-		{--database= : Laravel for Rust: postgres or sqlite (asked for when left out)}
-		{--cache= : Laravel for Rust: the cache and session store, database, redis or valkey (asked for when left out)}
+		{--go : Create a Laravel for Go app}
+		{--database= : Laravel for Rust or Go: postgres or sqlite (asked for when left out)}
+		{--cache= : Laravel for Rust or Go: the cache and session store, database, redis or valkey (asked for when left out)}
 		{--php= : PHP version (defaults to `winux php:default`)}
 		{--pg= : Postgres version (defaults to `winux postgres:default`)}
 		{--domain=* : Extra domains the site should also answer to}
@@ -96,26 +97,27 @@ class CreateProject extends Command
 		}
 
 		$framework = $this->chooseFramework((bool) $packages);
-		$rust = $framework === Frameworks::LaravelRust ? $this->rustChoices() : [];
-		if ($framework === null || $rust === null) {
+		$compiled = $framework && !$framework->usesPhp();
+		$choices = $compiled ? $this->appChoices() : [];
+		if ($framework === null || $choices === null) {
 			return Command::FAILURE;
 		}
-		if ($framework === Frameworks::LaravelRust && $packages) {
-			error('The packages are for Laravel (PHP) projects; leave out --package and --filament with --rust.');
+		if ($compiled && $packages) {
+			error("The packages are for Laravel (PHP) projects; leave out --package and --filament with --{$framework->option()}.");
 			return Command::FAILURE;
 		}
-		if ($framework === Frameworks::LaravelRust && (!$this->ensureRustToolchain() || !$this->ensureCacheServer($rust['cache']))) {
+		if ($compiled && (!$this->ensureToolchain($framework) || !$this->ensureCacheServer($choices['cache']))) {
 			return Command::FAILURE;
 		}
 
 		Winux::SetupEnvironment();
 
-		$project = $this->prepareProject(...[...$target, $framework, $rust]);
+		$project = $this->prepareProject(...[...$target, $framework, $choices]);
 		if (!$project) {
 			return Command::FAILURE;
 		}
 
-		if (LaravelRust::isApp($project->path) || (is_file("{$project->path}/artisan") && is_file("{$project->path}/composer.json"))) {
+		if (Frameworks::detect($project->path) || (is_file("{$project->path}/artisan") && is_file("{$project->path}/composer.json"))) {
 			error("{$project->path} is already a Laravel app.");
 			note("Set it up with `winux project:import {$project->path}` instead.");
 			return Command::FAILURE;
@@ -139,8 +141,8 @@ class CreateProject extends Command
 			return Command::FAILURE;
 		}
 
-		$stack = $framework === Frameworks::LaravelRust
-			? implode(', ', [$framework->label(), $project->usesSqlite() ? 'SQLite' : "Postgres {$project->postgresVersion}", LaravelRust::cacheChoices()[$project->cache] . ' cache'])
+		$stack = $compiled
+			? implode(', ', [$framework->label(), $project->usesSqlite() ? 'SQLite' : "Postgres {$project->postgresVersion}", LaravelApp::cacheChoices()[$project->cache] . ' cache'])
 			: "PHP {$project->phpVersion}, Postgres {$project->postgresVersion}";
 		info("Creating project '{$project->name}' at '{$project->path}' ($stack)");
 
@@ -179,7 +181,7 @@ class CreateProject extends Command
 
 		// Its server rebuilds on save in the background; wait for the first start so "live" below is true
 		$serving = true;
-		if ($framework === Frameworks::LaravelRust) {
+		if ($compiled) {
 			info('Starting the app server in the background...');
 			$serving = $project->startApp() && $this->call('site:status', ['name' => $project->site->name(), '--wait' => true]) === 0;
 		}
@@ -254,7 +256,7 @@ class CreateProject extends Command
 			info("{$project->name} is live at https://{$project->getDomain()}");
 		}
 		$this->reportExtraDomains($project);
-		if ($framework === Frameworks::LaravelRust) {
+		if ($compiled) {
 			note("It rebuilds on save. `winux site:status {$project->site->name()} --wait` waits for the latest build (and shows compiler errors); `winux site:logs {$project->site->name()}` shows its output.");
 		}
 		if (realpath(getcwd()) !== realpath($project->path)) {
@@ -265,36 +267,46 @@ class CreateProject extends Command
 	}
 
 	/**
-	 * Laravel (PHP) or Laravel for Rust: --rust, or asked for when nothing else decides it.
+	 * Laravel (PHP), Laravel for Rust or Laravel for Go: --rust or --go, or asked for when nothing else decides it.
 	 */
 	protected function chooseFramework(bool $hasPackages): ?Frameworks
 	{
+		if ($this->option('rust') && $this->option('go')) {
+			error('Pick one of --rust and --go.');
+			return null;
+		}
 		if ($this->option('rust')) {
 			return Frameworks::LaravelRust;
 		}
+		if ($this->option('go')) {
+			return Frameworks::LaravelGo;
+		}
 		if ($this->option('database') !== null || $this->option('cache') !== null) {
-			error('--database and --cache are for Laravel for Rust apps; add --rust.');
+			error('--database and --cache are for Laravel for Rust and Go apps; add --rust or --go.');
 			return null;
 		}
 		if ($this->option('php') !== null || $hasPackages || !$this->input->isInteractive()) {
 			return Frameworks::Laravel;
 		}
 
-		return select('Which Laravel?', [
+		$choice = select('Which Laravel?', [
 			Frameworks::Laravel->name => 'Laravel (PHP)',
 			Frameworks::LaravelRust->name => 'Laravel for Rust',
-		], default: Frameworks::Laravel->name) === Frameworks::LaravelRust->name ? Frameworks::LaravelRust : Frameworks::Laravel;
+			Frameworks::LaravelGo->name => 'Laravel for Go',
+		], default: Frameworks::Laravel->name);
+
+		return constant(Frameworks::class . '::' . $choice);
 	}
 
 	/**
-	 * The database and cache for a Laravel for Rust app, from the options or asked for.
+	 * The database and cache for a Laravel for Rust or Go app, from the options or asked for.
 	 *
 	 * @return array{database: string, cache: string}|null
 	 */
-	protected function rustChoices(): ?array
+	protected function appChoices(): ?array
 	{
 		$choices = [];
-		foreach (['database' => [LaravelRust::databaseChoices(), 'Which database?', 'postgres'], 'cache' => [LaravelRust::cacheChoices(), 'Which cache (sessions use it too)?', 'database']] as $option => [$values, $question, $default]) {
+		foreach (['database' => [LaravelApp::databaseChoices(), 'Which database?', 'postgres'], 'cache' => [LaravelApp::cacheChoices(), 'Which cache (sessions use it too)?', 'database']] as $option => [$values, $question, $default]) {
 			$value = $this->option($option);
 			if ($value !== null && !isset($values[strtolower($value)])) {
 				error("--$option must be " . implode(', ', array_keys($values)) . ", not '$value'.");
@@ -337,15 +349,17 @@ class CreateProject extends Command
 	}
 
 	/**
-	 * Rust, the Laravel CLI and Node, offering to install what's missing.
+	 * Rust or Go, the Laravel CLI and Node, offering to install what's missing.
 	 */
-	protected function ensureRustToolchain(): bool
+	protected function ensureToolchain(Frameworks $framework): bool
 	{
-		if (!($problems = Toolchain::rustProblems())) {
+		$go = $framework === Frameworks::LaravelGo;
+		$problems = fn () => $go ? Toolchain::goProblems() : Toolchain::rustProblems();
+		if (!($found = $problems())) {
 			return true;
 		}
 
-		foreach ($problems as $problem) {
+		foreach ($found as $problem) {
 			warning($problem);
 		}
 		if (!$this->input->isInteractive()) {
@@ -353,11 +367,13 @@ class CreateProject extends Command
 			return false;
 		}
 
-		$installed = (Toolchain::hasRust() || Toolchain::installRust())
-			&& (Toolchain::laravelCli() || Toolchain::installLaravelCli())
+		$installed = ($go ? (Toolchain::hasGo() || Toolchain::installGo()) : (Toolchain::hasRust() || Toolchain::installRust()))
+			&& ($go
+				? (Toolchain::laravelCliSupportsGo() || Toolchain::installLaravelCli(minimum: Toolchain::MIN_LARAVEL_CLI_GO))
+				: (Toolchain::laravelCli() || Toolchain::installLaravelCli()))
 			&& (Toolchain::nodeBinDir() || Toolchain::installNode());
 		Toolchain::flush();
 
-		return $installed && !Toolchain::rustProblems();
+		return $installed && !$problems();
 	}
 }

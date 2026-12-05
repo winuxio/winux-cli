@@ -18,7 +18,7 @@ trait ResolvesSiteProcess
 		$name = (Site::find($name) ?? Site::make($name))->name();
 
 		if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/', $name) || !($process = SiteProcess::make($name))->isInstalled()) {
-			error("'$name' has no app server. Only sites that forward to one (e.g. Laravel for Rust apps) do.");
+			error("'$name' has no app server. Only sites that forward to one (Laravel for Rust and Go apps) do.");
 			return null;
 		}
 
