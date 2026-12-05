@@ -404,7 +404,9 @@ class SiteProcess
 		if ($directory === null || is_file("$directory/Cargo.toml")) {
 			$commands['cargo check'] = 'compile without running' . ($directory ? " (in $directory)" : '');
 		}
-		if ($directory !== null && is_file("$directory/go.mod")) {
+		// Compiling won't find what made a Go app panic
+		$panicked = $state === 'failed' && preg_match('/^(panic|fatal error): /', (string) $status['error']);
+		if ($directory !== null && is_file("$directory/go.mod") && !$panicked) {
 			$commands['go build ./...'] = "compile without running (in $directory)";
 		}
 		$width = max(array_map('strlen', array_keys($commands)));

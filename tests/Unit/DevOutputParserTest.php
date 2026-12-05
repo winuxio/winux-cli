@@ -270,3 +270,48 @@ it('ignores the Go queue worker\'s copy of a build error', function () {
 
 	expect($parser->state)->toBe('running')->and($parser->error)->toBeNull();
 });
+
+const GO_PANIC = [
+	'[server] routes/web.go has changed',
+	'[server] Stopping. Waiting up to 20s for the work in progress.',
+	'[server] panic: boom',
+	'[server]',
+	'[server] goroutine 1 [running]:',
+	'[server] app/routes.init.0()',
+	'[server]         /home/dev/gotest/shop/routes/web.go:21 +0x25',
+];
+
+it('fails, not stale, when the Go app panics starting up, with the start of the trace', function () {
+	$parser = parseDevOutput([...GO_STARTUP, GO_READY, ...GO_PANIC]);
+
+	expect($parser->state)->toBe('failed')
+		->and($parser->stale)->toBeFalse()
+		->and($parser->error)->toBe(implode("\n", [
+			'panic: boom',
+			'',
+			'goroutine 1 [running]:',
+			'app/routes.init.0()',
+			'        /home/dev/gotest/shop/routes/web.go:21 +0x25',
+		]));
+});
+
+it('keeps only the first lines of a long Go panic trace', function () {
+	$parser = parseDevOutput([
+		'[server] fatal error: all goroutines are asleep - deadlock!',
+		...array_map(fn ($i) => "[server] frame $i", range(1, 30)),
+	]);
+
+	expect($parser->state)->toBe('failed')
+		->and(explode("\n", $parser->error))->toHaveCount(10)
+		->and($parser->error)->toStartWith('fatal error: all goroutines are asleep - deadlock!');
+});
+
+it('runs again once a fix for a Go panic is saved', function () {
+	$parser = parseDevOutput([...GO_STARTUP, GO_READY, ...GO_PANIC]);
+
+	parseDevOutput(['[server] routes/web.go has changed'], $parser);
+	expect($parser->state)->toBe('building')->and($parser->error)->toBeNull();
+
+	parseDevOutput([GO_READY], $parser);
+	expect($parser->state)->toBe('running')->and($parser->error)->toBeNull()->and($parser->stale)->toBeFalse();
+});

@@ -287,6 +287,10 @@ it('suggests go build for Go projects', function () {
 	$process->install("{$this->root}/sites/blog", ['laravel', 'dev']);
 
 	expect(File::get("{$this->root}/.winux/run/blog/down.html"))->toContain('go build ./...')->not->toContain('cargo check');
+
+	// Compiling won't explain a panic
+	$process->writeStatus('failed', "panic: boom\n\ngoroutine 1 [running]:");
+	expect(File::get("{$this->root}/.winux/run/blog/down.html"))->toContain('panic: boom')->not->toContain('go build ./...');
 });
 
 it('keeps the time a state started while it repeats', function () {

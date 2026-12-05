@@ -14,6 +14,9 @@ class DevOutputParser
 	/** The most error output kept, so a cascade of errors can't make status.json huge */
 	protected const MAX_ERROR_LINES = 200;
 
+	/** How much of a Go panic is kept: the panic line and the start of its goroutine trace */
+	protected const PANIC_LINES = 10;
+
 	/** Recent server lines, shown when the app crashes without a compiler error */
 	protected const TAIL_LINES = 20;
 
@@ -42,6 +45,9 @@ class DevOutputParser
 	/** Whether the lines being read continue a Go error (tab-indented lines, "too many errors") */
 	protected bool $inGoError = false;
 
+	/** A Go panic's lines so far, while its trace is still being read */
+	protected array $panicLines = [];
+
 	/**
 	 * Reads one line of output. Returns true when the state, error, or port changed.
 	 */
@@ -52,10 +58,11 @@ class DevOutputParser
 		$line = static::stripAnsi(rtrim($line, "\r\n"));
 
 		// The queue worker builds the same code and vite has its own output; only the server decides
-		if (preg_match('/^\[(queue|vite)\] /', $line)) {
+		if (preg_match('/^\[(queue|vite)\]( |$)/', $line)) {
 			return false;
 		}
-		$line = preg_replace('/^\[server\] /', '', $line);
+		// An empty line comes through as "[server]", without the space
+		$line = preg_replace('/^\[server\]( |$)/', '', $line);
 
 		$this->tail[] = $line;
 		if (count($this->tail) > static::TAIL_LINES) {
@@ -77,6 +84,9 @@ class DevOutputParser
 			(bool) preg_match('/^\S+ has changed$/', $line) => $this->building(),
 			// go build: "# app/routes" heads a package's errors, then "routes/web.go:20:17: undefined: x"
 			(bool) preg_match('/^(# \S+|\S+\.go:\d+(:\d+)?: .+)$/', $line) => $this->goErrorLine($line),
+			// The Go app built but crashed starting up: nothing serves until a fix is saved
+			(bool) preg_match('/^(panic|fatal error): /', $line) => $this->panicLine($line, first: true),
+			(bool) $this->panicLines => $this->panicLine($line),
 			(bool) preg_match('/^error(\[\w+\])?:/', $line) => $this->errorLine($line),
 			(bool) preg_match('/^warning(\[\w+\])?:/', $line) => $this->inError = false,
 			// cargo's progress lines; a rebuild after a failure starts with these
@@ -122,6 +132,21 @@ class DevOutputParser
 	 * Go prints its errors only when the build failed (there are no warnings), so the first one
 	 * fails it, with no need to wait for air: the error grows as more lines arrive.
 	 */
+	protected function panicLine(string $line, bool $first = false): void
+	{
+		if ($first) {
+			$this->resetErrors();
+		}
+		if (count($this->panicLines) >= static::PANIC_LINES) {
+			return;
+		}
+
+		$this->panicLines[] = $line;
+		$this->state = 'failed';
+		$this->stale = false;
+		$this->error = rtrim(implode("\n", $this->panicLines));
+	}
+
 	protected function goErrorLine(string $line): void
 	{
 		$this->inGoError = true;
@@ -175,5 +200,6 @@ class DevOutputParser
 		$this->inError = false;
 		$this->goErrorLines = [];
 		$this->inGoError = false;
+		$this->panicLines = [];
 	}
 }
