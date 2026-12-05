@@ -119,7 +119,17 @@ function fakeExecutable(string $path): string
  */
 function laravelRustApp(string $path): void
 {
-	$fixtures = __DIR__ . '/Fixtures/laravel-rust';
+	laravelFixtureApp(__DIR__ . '/Fixtures/laravel-rust', $path);
+}
+
+/** Lays out a fresh Laravel for Go app in $path, like laravelRustApp() */
+function laravelGoApp(string $path): void
+{
+	laravelFixtureApp(__DIR__ . '/Fixtures/laravel-go', $path);
+}
+
+function laravelFixtureApp(string $fixtures, string $path): void
+{
 	File::copyDirectory($fixtures, $path);
 	@unlink("$path/LISTING.txt");
 
