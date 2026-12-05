@@ -38,6 +38,7 @@ class SiteStatus extends Command
 
 	/**
 	 * Polls until the app server is running and its /up answers 200, the build fails, or time runs out.
+	 * A failed build wins over /up answering: Laravel for Go keeps serving the previous build.
 	 */
 	protected function wait(SiteProcess $process): int
 	{
@@ -98,6 +99,10 @@ class SiteStatus extends Command
 		$this->line('URL:  ' . $this->siteUrl($process));
 		$this->line('Port: ' . ($port ?? '-'));
 		$this->line('Log:  ' . $process->logPath());
+
+		if ($status['state'] === 'failed' && $status['stale']) {
+			$this->line('The previous build is still serving requests.');
+		}
 
 		if ($status['state'] === 'failed' && $status['error']) {
 			$this->newLine();

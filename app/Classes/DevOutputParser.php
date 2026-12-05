@@ -4,8 +4,10 @@ namespace App\Classes;
 
 /**
  * Follows an app server's dev output (`laravel dev`: concurrently's [server], [queue], and [vite]
- * lines, the server being `nodemon --exec "cargo run"`) and works out whether it's building, running,
- * or failed. Pure: feed it lines, read the state back.
+ * lines) and works out whether it's building, running, or failed. Pure: feed it lines, read the
+ * state back. The server is either Laravel for Rust's `nodemon --exec "cargo run"` or Laravel for
+ * Go's `air`, which keeps the previous binary running when a build fails (so after a failed Go build
+ * the state stays failed, and $stale says the old build is still answering).
  */
 class DevOutputParser
 {
@@ -22,6 +24,9 @@ class DevOutputParser
 
 	public ?int $port = null;
 
+	/** Failed, but the previous build is still serving requests (air restarts it after a failed build) */
+	public bool $stale = false;
+
 	/** @var string[] */
 	protected array $errorLines = [];
 
@@ -31,12 +36,18 @@ class DevOutputParser
 	/** @var string[] */
 	protected array $tail = [];
 
+	/** Go compiler errors since the last change was saved: while there are any, the build failed */
+	protected array $goErrorLines = [];
+
+	/** Whether the lines being read continue a Go error (tab-indented lines, "too many errors") */
+	protected bool $inGoError = false;
+
 	/**
 	 * Reads one line of output. Returns true when the state, error, or port changed.
 	 */
 	public function feed(string $line): bool
 	{
-		$before = [$this->state, $this->error, $this->port];
+		$before = [$this->state, $this->error, $this->port, $this->stale];
 
 		$line = static::stripAnsi(rtrim($line, "\r\n"));
 
@@ -51,10 +62,21 @@ class DevOutputParser
 			array_shift($this->tail);
 		}
 
+		// A Go error's continuation lines ("\thave (int)") and its closing "too many errors"
+		if ($this->inGoError && (str_starts_with($line, "\t") || $line === 'too many errors')) {
+			$this->goErrorLine($line);
+			return $before !== [$this->state, $this->error, $this->port, $this->stale];
+		}
+		$this->inGoError = false;
+
 		match (true) {
 			(bool) preg_match('/Server running at `?https?:\/\/[^\s`]*:(\d+)/', $line, $matches) => $this->running((int) $matches[1]),
 			(bool) preg_match('/^\[nodemon\] (restarting due to changes|starting `)/', $line) => $this->building(),
 			(bool) preg_match('/^\[nodemon\] (app crashed|clean exit)/', $line) => $this->crashed(),
+			// air: a saved change starts a new Go build
+			(bool) preg_match('/^\S+ has changed$/', $line) => $this->building(),
+			// go build: "# app/routes" heads a package's errors, then "routes/web.go:20:17: undefined: x"
+			(bool) preg_match('/^(# \S+|\S+\.go:\d+(:\d+)?: .+)$/', $line) => $this->goErrorLine($line),
 			(bool) preg_match('/^error(\[\w+\])?:/', $line) => $this->errorLine($line),
 			(bool) preg_match('/^warning(\[\w+\])?:/', $line) => $this->inError = false,
 			// cargo's progress lines; a rebuild after a failure starts with these
@@ -63,7 +85,7 @@ class DevOutputParser
 			default => null,
 		};
 
-		return $before !== [$this->state, $this->error, $this->port];
+		return $before !== [$this->state, $this->error, $this->port, $this->stale];
 	}
 
 	public static function stripAnsi(string $line): string
@@ -73,9 +95,18 @@ class DevOutputParser
 
 	protected function running(int $port): void
 	{
-		$this->state = 'running';
 		$this->port = $port;
+
+		// air started the previous binary again after a failed build: still failed, but answering
+		if ($this->goErrorLines) {
+			$this->state = 'failed';
+			$this->stale = true;
+			return;
+		}
+
+		$this->state = 'running';
 		$this->error = null;
+		$this->stale = false;
 		$this->resetErrors();
 	}
 
@@ -83,7 +114,25 @@ class DevOutputParser
 	{
 		$this->state = 'building';
 		$this->error = null;
+		$this->stale = false;
 		$this->resetErrors();
+	}
+
+	/**
+	 * Go prints its errors only when the build failed (there are no warnings), so the first one
+	 * fails it, with no need to wait for air: the error grows as more lines arrive.
+	 */
+	protected function goErrorLine(string $line): void
+	{
+		$this->inGoError = true;
+		$this->inError = false;
+
+		if (count($this->goErrorLines) < static::MAX_ERROR_LINES) {
+			$this->goErrorLines[] = $line;
+		}
+
+		$this->state = 'failed';
+		$this->error = implode("\n", $this->goErrorLines);
 	}
 
 	protected function compiling(): void
@@ -124,5 +173,7 @@ class DevOutputParser
 	{
 		$this->errorLines = [];
 		$this->inError = false;
+		$this->goErrorLines = [];
+		$this->inGoError = false;
 	}
 }

@@ -280,6 +280,15 @@ it('suggests starting a stopped app, and cargo only for Rust projects', function
 	expect($page)->toContain('winux site:start nuxt')->not->toContain('cargo check');
 });
 
+it('suggests go build for Go projects', function () {
+	File::ensureDirectoryExists("{$this->root}/sites/blog");
+	File::put("{$this->root}/sites/blog/go.mod", "module app\n");
+	$process = SiteProcess::make('blog');
+	$process->install("{$this->root}/sites/blog", ['laravel', 'dev']);
+
+	expect(File::get("{$this->root}/.winux/run/blog/down.html"))->toContain('go build ./...')->not->toContain('cargo check');
+});
+
 it('keeps the time a state started while it repeats', function () {
 	$process = SiteProcess::make('shop');
 	$process->writeStatus('failed', 'first');
@@ -486,6 +495,28 @@ it('--wait follows a rebuild a just-saved edit starts, instead of the last build
 	}]);
 
 	expect(Artisan::call('site:status', ['name' => 'shop', '--wait' => true, '--timeout' => 10]))->toBe(0);
+});
+
+it('reports a failed Go build as failed though the previous build still answers /up', function () {
+	$process = installedShop();
+	$process->writeStatus('running', port: 8123);
+	$process->writeStatus('failed', "# app/routes\nroutes/web.go:20:17: undefined: undefinedThing", stale: true);
+	HttpCheck::fake(fn () => true);
+
+	expect($process->savedStatus())->toMatchArray(['state' => 'failed', 'port' => 8123, 'stale' => true])
+		->and(json_decode(File::get("{$this->root}/.winux/run/shop/status.json"), true)['stale'])->toBeTrue()
+		->and(File::get("{$this->root}/.winux/run/shop/down.html"))->toContain('The previous build is still serving requests')
+		->and(Artisan::call('site:status', ['name' => 'shop']))->toBe(1)
+		->and(Artisan::output())->toContain('shop: failed')->toContain('The previous build is still serving requests.');
+
+	expect(Artisan::call('site:status', ['name' => 'shop', '--wait' => true, '--timeout' => 10]))->toBe(1)
+		->and(Artisan::output())->toContain('shop: failed')
+		->toContain('The previous build is still serving requests.')
+		->toContain("Error:\n# app/routes\nroutes/web.go:20:17: undefined: undefinedThing");
+
+	// A fixed build that runs again isn't stale
+	$process->writeStatus('running', port: 8123);
+	expect($process->savedStatus()['stale'])->toBeFalse();
 });
 
 it('--wait exits 1 at the timeout', function (string $state, bool $up) {

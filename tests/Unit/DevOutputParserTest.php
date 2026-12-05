@@ -141,3 +141,132 @@ it('reports a change only when something changed', function () {
 		->and($parser->feed(DEV_READY))->toBeTrue()
 		->and($parser->feed('[server] GET     200  /  85.4ms'))->toBeFalse();
 });
+
+// Real `laravel dev` output (Laravel for Go): the server and the queue worker are both air
+const GO_STARTUP = [
+	'[server] go: downloading github.com/fatih/color v1.18.0',
+	'[queue] go: downloading github.com/fatih/color v1.18.0',
+	'[server] [warning] build.bin is deprecated; set build.entrypoint instead',
+	'[queue] Processing jobs from `database:default`. Press Ctrl+C to stop.',
+];
+
+const GO_READY = '[server] Server running at `http://127.0.0.1:8200`. Press Ctrl+C to stop.';
+
+const GO_REBUILT = [
+	'[server] routes/web.go has changed',
+	'[queue] routes/web.go has changed',
+	'[server] Stopping. Waiting up to 20s for the work in progress.',
+	GO_READY,
+];
+
+const GO_TYPE_ERROR = [
+	'[server] routes/web.go has changed',
+	'[server] # app/routes',
+	'[server] routes/web.go:20:17: undefined: undefinedThing',
+	'[server] Stopping. Waiting up to 20s for the work in progress.',
+	GO_READY,
+];
+
+it('follows a Go server starting up', function () {
+	$parser = parseDevOutput(GO_STARTUP);
+	expect($parser->state)->toBe('building');
+
+	expect($parser->feed(GO_READY))->toBeTrue()
+		->and($parser->state)->toBe('running')
+		->and($parser->port)->toBe(8200)
+		->and($parser->stale)->toBeFalse();
+});
+
+it('goes through building to running when a Go rebuild succeeds', function () {
+	$parser = parseDevOutput([...GO_STARTUP, GO_READY, GO_REBUILT[0]]);
+	expect($parser->state)->toBe('building');
+
+	parseDevOutput(array_slice(GO_REBUILT, 1), $parser);
+	expect($parser->state)->toBe('running')->and($parser->error)->toBeNull()->and($parser->stale)->toBeFalse();
+});
+
+it('fails a Go build with its errors, staying failed while air serves the previous build', function () {
+	$parser = parseDevOutput([...GO_STARTUP, GO_READY, ...array_slice(GO_TYPE_ERROR, 0, 3)]);
+	expect($parser->state)->toBe('failed')->and($parser->stale)->toBeFalse();
+
+	parseDevOutput(array_slice(GO_TYPE_ERROR, 3), $parser);
+	expect($parser->state)->toBe('failed')
+		->and($parser->stale)->toBeTrue()
+		->and($parser->port)->toBe(8200)
+		->and($parser->error)->toBe("# app/routes\nroutes/web.go:20:17: undefined: undefinedThing");
+});
+
+it('fails a Go build on a syntax error', function () {
+	$parser = parseDevOutput([
+		...GO_STARTUP,
+		GO_READY,
+		'[server] routes/web.go has changed',
+		'[server] # app/routes',
+		'[server] routes/web.go:24:1: syntax error: unexpected }, expected expression',
+		'[server] Stopping. Waiting up to 20s for the work in progress.',
+		GO_READY,
+	]);
+
+	expect($parser->state)->toBe('failed')
+		->and($parser->stale)->toBeTrue()
+		->and($parser->error)->toBe("# app/routes\nroutes/web.go:24:1: syntax error: unexpected }, expected expression");
+});
+
+it('keeps a Go error\'s indented lines and "too many errors"', function () {
+	$parser = parseDevOutput([
+		'[server] routes/web.go has changed',
+		'[server] # app/routes',
+		'[server] routes/web.go:20:17: not enough arguments in call to greet',
+		"[server] \thave (int)",
+		"[server] \twant (int, string)",
+		'[server] routes/web.go:21:2: undefined: undefinedThing',
+		'[server] too many errors',
+		'[server] Stopping. Waiting up to 20s for the work in progress.',
+		GO_READY,
+	]);
+
+	expect($parser->state)->toBe('failed')
+		->and($parser->error)->toBe(implode("\n", [
+			'# app/routes',
+			'routes/web.go:20:17: not enough arguments in call to greet',
+			"\thave (int)",
+			"\twant (int, string)",
+			'routes/web.go:21:2: undefined: undefinedThing',
+			'too many errors',
+		]));
+});
+
+it('fails when the first Go build fails, with nothing to serve', function () {
+	$parser = parseDevOutput([
+		...GO_STARTUP,
+		'[server] # app/routes',
+		'[server] routes/web.go:20:17: undefined: undefinedThing',
+	]);
+
+	expect($parser->state)->toBe('failed')
+		->and($parser->stale)->toBeFalse()
+		->and($parser->port)->toBeNull()
+		->and($parser->error)->toBe("# app/routes\nroutes/web.go:20:17: undefined: undefinedThing");
+});
+
+it('clears a Go failure when a fix is saved, and runs once it is up', function () {
+	$parser = parseDevOutput([...GO_STARTUP, GO_READY, ...GO_TYPE_ERROR]);
+
+	parseDevOutput(['[server] routes/web.go has changed', '[queue] routes/web.go has changed'], $parser);
+	expect($parser->state)->toBe('building')->and($parser->error)->toBeNull()->and($parser->stale)->toBeFalse();
+
+	parseDevOutput(array_slice(GO_REBUILT, 2), $parser);
+	expect($parser->state)->toBe('running')->and($parser->error)->toBeNull()->and($parser->stale)->toBeFalse();
+});
+
+it('ignores the Go queue worker\'s copy of a build error', function () {
+	$parser = parseDevOutput([
+		...GO_STARTUP,
+		GO_READY,
+		'[queue] routes/web.go has changed',
+		'[queue] # app/routes',
+		'[queue] routes/web.go:20:17: undefined: undefinedThing',
+	]);
+
+	expect($parser->state)->toBe('running')->and($parser->error)->toBeNull();
+});
